@@ -27,6 +27,14 @@ export function winPct(cp) {
   return 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * c)) - 1);
 }
 
+// Cómo está la partida, en palabras. `cp` desde tu punto de vista.
+export function standing(cp) {
+  if (Math.abs(cp) > 9000) return `Mate en ${10000 - Math.abs(cp)} ${cp > 0 ? 'a tu favor' : 'en tu contra'}`;
+  const w = winPct(cp);
+  return w >= 90 ? 'Ganando' : w >= 70 ? 'Ventaja clara' : w >= 57 ? 'Algo mejor' : w > 43 ? 'Igualado'
+    : w > 30 ? 'Algo peor' : w > 10 ? 'Desventaja clara' : 'Perdiendo';
+}
+
 export const CLASSES = {
   forced: { label: 'Única jugada', icon: '□', tone: 'ok' },
   great: { label: 'Gran jugada', icon: '!', tone: 'great' },

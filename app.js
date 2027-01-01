@@ -9,7 +9,7 @@ import { ENDINGS, LIMITS, reply, spots, verdict } from './endings.js';
 import { ImportError, SITES, fetchGames, mergeGames, trimGames } from './import.js';
 import { addCard, dayStart, dueCards, grade, isLearned, whenText, worth } from './practice.js';
 import { analyzeGame, buildReview, gameFromPgn, isBad, positions } from './review.js';
-import { CLASSES, LEVELS, hint, parseUci, pickMove, review, sanEs, threat, uci, winPct } from './coach.js';
+import { CLASSES, LEVELS, hint, parseUci, pickMove, review, sanEs, standing, threat, uci, winPct } from './coach.js';
 
 const $ = id => document.getElementById(id);
 const PIECE = { p: 'peón', n: 'caballo', b: 'alfil', r: 'torre', q: 'dama', k: 'rey' };
@@ -28,7 +28,7 @@ let gen = 0;             // cambia cuando una espera queda obsoleta
 let phase = 'idle';      // player | review | paused | bot | over
 let info = {};           // número de jugada -> {p, l, c, t} para las estadísticas
 let gameId = Date.now(), tries = [];   // tries: errores que reintentaste
-let rv = null;           // revisión abierta: {game, data, ply}
+let rv = null;           // revisión abierta: {game, data, ply, branch}
 let pr = null;           // entrenamiento abierto. kind: 'cards' (tus errores), 'puzzle', 'line' (aperturas) o 'end' (finales)
 let planAt = -1;         // paso del plan diario en curso, o -1
 let playing = null;      // recorrido automático de la revisión: {target, timer}
@@ -223,6 +223,121 @@ async function openReview(game) {
   if (off) off.more = `${off.more} ${offBook(off.fen, game.moves[off.ply - 1])}`.trim();
   if (!isImported(game)) { cardsFromReview(); countGame(); }
   goTo(0);
+}
+
+// ---------- Seguir desde la mejor jugada ----------
+// Dentro de la revisión: hace la jugada sugerida y se sigue jugando desde ahí contra el
+// motor a plena fuerza. No cambia la partida guardada, las estadísticas ni la práctica.
+// branch: { ch, base, state: 'ask' | 'check' | 'bot' | 'over', cp, cls, before }
+function openBranch(p) {
+  reset();
+  const back = rv.data.moves[p.ply - 1], sign = p.mine ? 1 : -1;
+  // base: jugadas que no se deshacen (la sugerida y, si era tuya, la respuesta).
+  const b = rv.branch = { ch: new Chess(p.fen), base: p.mine ? 2 : 1, state: 'bot', cp: sign * p.cpBefore, cls: {}, before: null };
+  const now = standing(b.cp), then = standing(p.cp);
+  say('info', p.mine ? `¿Y si jugabas ${p.bestSan}?` : `¿Y si el rival jugaba ${p.bestSan}?`,
+    now === then ? `${now}, igual que en la partida, pero con una posición mejor ${p.mine ? 'para ti' : 'para el rival'}.`
+      : `${now}. En la partida quedó: ${then.toLowerCase()}.`, 'Sigue desde aquí. El rival responde con sus mejores jugadas.', '→');
+  render();
+  slide([back], { back: true });
+  later(calm.matches ? 0 : 420, () => {
+    const moved = b.ch.move(parseUci(p.best));
+    branchTurn();
+    slide([moved]);
+  });
+}
+
+// `reply`: análisis de la posición actual, si ya se hizo al revisar tu jugada.
+async function branchTurn(reply) {
+  const b = rv.branch, mine = gen, fen = b.ch.fen();
+  if (b.ch.isGameOver()) return branchOver();
+  if (b.ch.turn() === rv.game.me) {
+    b.state = 'ask';
+    b.before = engine.search(fen, ANALYSIS);
+    render();
+    const a = await b.before;
+    if (a && mine === gen && b.state === 'ask' && b.ch.fen() === fen) { b.cp = a.lines[0].cp; render(); }
+    return;
+  }
+  b.state = 'bot';
+  render();
+  const [a] = await Promise.all([reply ?? engine.search(fen, ANALYSIS), new Promise(ok => setTimeout(ok, 500))]);
+  if (!a || mine !== gen) return;
+  b.cp = -a.lines[0].cp;
+  const moved = b.ch.move(parseUci(a.best));
+  branchTurn();
+  slide([moved]);
+}
+
+async function branchMove(u, dragged) {
+  const b = rv.branch, mine = gen, fen = b.ch.fen(), moved = b.ch.move(parseUci(u));
+  selected = null; marks = []; arrows = []; hintStep = 0;
+  b.state = 'check';
+  render();
+  slide([moved], { dragged });
+  const before = await b.before;
+  if (!before || mine !== gen) return;
+  const after = new Chess(b.ch.fen()).isGameOver() ? null : await engine.search(b.ch.fen(), ANALYSIS);
+  if (mine !== gen) return;
+  const r = review({ fen, u, before, after }), c = CLASSES[r.cls];
+  b.cls[b.ch.history().length] = r.cls;
+  b.cp = r.cpAfter;
+  say(c.tone, `${r.san}: ${c.label.toLowerCase()}`, r.text, isBad(r.cls) ? r.detail ?? r.bestWhy : '', c.icon);
+  branchTurn(after);
+}
+
+function branchOver() {
+  const b = rv.branch, mate = b.ch.isCheckmate(), won = mate && b.ch.turn() !== rv.game.me;
+  b.state = 'over';
+  say(won ? 'great' : 'info', won ? '¡Jaque mate!' : mate ? 'El rival da jaque mate' : 'Tablas',
+    won ? 'Hasta aquí te llevaba esta idea.' : 'Puedes deshacer y probar otra jugada.', '', won ? '★' : '♟');
+  choices([['Volver a la partida', closeBranch, 'main']]);
+  render();
+}
+
+// Cuántas jugadas hay que retroceder para que vuelva a ser tu turno; 0 si no se puede.
+function branchBack() {
+  const b = rv.branch, n = b.ch.turn() === rv.game.me ? 2 : 1;
+  return ['ask', 'over'].includes(b.state) && b.ch.history().length - n >= b.base ? n : 0;
+}
+function branchUndo() {
+  const b = rv.branch, undone = [];
+  for (let n = branchBack(); n > 0; n--) { delete b.cls[b.ch.history().length]; undone.push(b.ch.undo()); }
+  if (!undone.length) return;
+  reset();
+  say('info', 'Jugada deshecha', 'Prueba otra idea.');
+  branchTurn();
+  slide(undone, { back: true });
+}
+
+async function branchHint(play) {
+  const b = rv.branch, mine = gen, fen = b.ch.fen();
+  if (b.state !== 'ask') return;
+  const step = play ? 0 : hintStep = Math.min(2, hintStep + 1);
+  const a = await b.before;
+  if (!a || mine !== gen || b.state !== 'ask' || b.ch.fen() !== fen) return;
+  if (play) return branchMove(a.best);
+  if (step !== hintStep) return;
+  const h = hint(fen, a, step);
+  marks = h.squares; arrows = h.arrows;
+  say('info', 'Pista', h.text, step === 1 ? 'Toca Pista otra vez para ver la jugada.' : '', '?');
+  render();
+}
+
+function closeBranch() {
+  reset();
+  rv.branch = null;
+  show(rv.ply);
+}
+
+function renderBranch() {
+  const b = rv.branch;
+  $('rival').textContent = 'Otra continuación';
+  $('status').textContent = { bot: 'Responde el rival…', check: 'Revisando…', over: 'Fin' }[b.state] ?? standing(b.cp);
+  $('btn-bundo').disabled = !branchBack();
+  $('btn-bhint').disabled = $('btn-bbest').disabled = b.state !== 'ask';
+  $('moves').scrollLeft = 1e6;
+  $('evalbar').hidden = true;
 }
 
 // Errores de la partida revisada que todavía no están en la práctica.
@@ -1022,6 +1137,7 @@ function show(ply) {
   else {
     const c = CLASSES[p.cls];
     say(p.mine || isBad(p.cls) ? c.tone : 'info', `${p.no}${p.color === 'w' ? '.' : '…'} ${p.san}: ${c.label.toLowerCase()}`, playing ? '' : p.text, playing ? '' : p.more, c.icon);
+    if (!playing && isBad(p.cls)) choices([[`Seguir con ${p.bestSan}`, () => openBranch(p)]]);
   }
   render();
   if (rv.ply === from + 1) slide([d.moves[from]]);
@@ -1126,8 +1242,8 @@ function setEval(cp) { $('evalbar').firstElementChild.style.width = winPct(cp) +
 
 // Color desde el que se ve el tablero y posición en la que se puede mover.
 const viewColor = () => (pr ? pr.view : rv?.game.me ?? me);
-const live = () => (pr ? pr.ch : ch);
-const canMove = () => (pr ? pr.state === 'ask' : !rv && phase === 'player');
+const live = () => (pr ? pr.ch : rv?.branch ? rv.branch.ch : ch);
+const canMove = () => (pr ? pr.state === 'ask' : rv ? rv.branch?.state === 'ask' : phase === 'player');
 
 const squareAt = i => {
   const w = viewColor() === 'w';
@@ -1141,15 +1257,18 @@ $('board').append(...cells, svg);
 
 function render() {
   for (const id of ['btn-train', 'btn-games', 'btn-settings', 'nav-play']) $(id).hidden = !!(rv || pr);
+  const br = rv?.branch;
   $('btn-exit').hidden = !(rv || pr);
+  $('btn-exit').textContent = br ? 'Volver' : 'Salir';
+  $('nav-branch').hidden = !br;
   $('nav-practice').hidden = !pr;
   $('practice-bar').hidden = true;
-  $('nav-review').hidden = !rv;
-  if (!rv) { $('graph').hidden = true; $('summary').hidden = true; }
-  const d = rv?.data;
-  const pos = pr ? pr.ch : rv ? new Chess(d?.fens[rv.ply] ?? rv.game.start) : ch;
-  const hist = pr ? pr.ch.history({ verbose: true }) : rv ? d?.moves ?? [] : ch.history({ verbose: true });
-  const last = rv ? hist[rv.ply - 1] : hist.at(-1);
+  $('nav-review').hidden = !rv || !!br;
+  if (!rv || br) { $('graph').hidden = true; $('summary').hidden = true; }
+  const d = br ? null : rv?.data;
+  const pos = pr ? pr.ch : br ? br.ch : rv ? new Chess(d?.fens[rv.ply] ?? rv.game.start) : ch;
+  const hist = pr ? pr.ch.history({ verbose: true }) : br ? br.ch.history({ verbose: true }) : rv ? d?.moves ?? [] : ch.history({ verbose: true });
+  const last = rv && !br ? hist[rv.ply - 1] : hist.at(-1);
   const targets = selected ? live().moves({ square: selected, verbose: true }).map(m => m.to) : [];
   cells.forEach((cell, i) => {
     const sq = squareAt(i), p = pos.get(sq), dark = (sq.charCodeAt(0) + +sq[1]) % 2 === 0;
@@ -1184,16 +1303,17 @@ function render() {
   const rows = [];
   hist.forEach((m, i) => {
     if (pr) return;
-    const c = CLASSES[d ? d.plies[i].cls : reviews[i + 1]];
-    const flag = c && (isBad(d ? d.plies[i].cls : reviews[i + 1]) || c.icon === '!') ? `<sup class="${c.tone}">${c.icon}</sup>` : '';
-    const body = sanEs(m.san) + flag, no = d ? d.plies[i].no : i / 2 + 1;
+    const cls = d ? d.plies[i].cls : (br ? br.cls : reviews)[i + 1], c = CLASSES[cls];
+    const flag = c && (isBad(cls) || c.icon === '!') ? `<sup class="${c.tone}">${c.icon}</sup>` : '';
+    const body = sanEs(m.san) + flag, no = d ? d.plies[i].no : br ? m.before.split(' ')[5] : i / 2 + 1;
     rows.push((m.color === 'w' ? `<span>${no}.</span>` : i ? '' : `<span>${no}…</span>`)
       + (d ? `<button data-ply="${i + 1}" class="${i + 1 === rv.ply ? 'on' : ''}">${body}</button>` : `<b>${body}</b>`));
   });
   $('moves').innerHTML = rows.join('');
-  const shown = rv ? hist.slice(0, rv.ply || undefined) : hist;
+  const shown = br ? [...rv.data.moves.slice(0, rv.ply - 1), ...hist] : rv ? hist.slice(0, rv.ply || undefined) : hist;
   $('opening').textContent = pr ? '' : openingOf(shown) ?? '';
   if (pr) { renderPractice(); return planLabel(); }
+  if (br) return renderBranch();
   if (rv) {
     const on = $('moves').querySelector('.on');
     $('moves').scrollLeft = on ? on.offsetLeft - $('moves').offsetLeft - $('moves').clientWidth / 2 : 0;
@@ -1284,7 +1404,7 @@ async function tryMove(from, to, dragged) {
     if (!p || mine !== gen || !canMove()) { selected = null; render(); return true; }
     u = from + to + p;
   }
-  (pr ? { puzzle: puzzleMove, line: lineMove, end: endMove, cards: practiceMove }[pr.kind] : playerMove)(u, dragged);
+  (pr ? { puzzle: puzzleMove, line: lineMove, end: endMove, cards: practiceMove }[pr.kind] : rv ? branchMove : playerMove)(u, dragged);
   return true;
 }
 
@@ -1366,7 +1486,10 @@ $('btn-games').onclick = openGames;
 $('btn-pgn').onclick = reviewPgn;
 $('btn-import').onclick = importGames;
 $('imp-user').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); importGames(); } });
-$('btn-exit').onclick = exitReview;
+$('btn-exit').onclick = () => (rv?.branch ? closeBranch : exitReview)();
+$('btn-bundo').onclick = branchUndo;
+$('btn-bhint').onclick = () => branchHint(false);
+$('btn-bbest').onclick = () => branchHint(true);
 $('btn-practice').onclick = () => (!getPlan().steps.every(isDone) ? openPlan() : dueCards(loadCards()).length ? openPractice() : openPuzzles());
 $('btn-practice2').onclick = () => { $('dlg-train').close(); openPractice(); };
 $('btn-train').onclick = openTrain;
@@ -1409,7 +1532,7 @@ $('graph').addEventListener('click', e => {
   if (rv?.data) goTo(Math.round((e.clientX - b.left) / b.width * rv.data.plies.length));
 });
 addEventListener('keydown', e => {
-  if (!rv?.data || document.querySelector('dialog[open]')) return;
+  if (!rv?.data || rv.branch || document.querySelector('dialog[open]')) return;
   if (e.key === 'ArrowLeft') goTo(rv.ply - 1);
   if (e.key === 'ArrowRight') goTo(rv.ply + 1);
 });

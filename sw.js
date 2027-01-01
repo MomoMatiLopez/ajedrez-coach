@@ -1,6 +1,6 @@
 // Guarda la app completa para usarla sin conexión.
 // Al cambiar cualquier archivo, sube este número para que los celulares se actualicen.
-const CACHE = 'ajedrez-coach-v11';
+const CACHE = 'ajedrez-coach-v12';
 const FILES = [
   './', 'index.html', 'style.css', 'app.js', 'coach.js', 'review.js', 'practice.js', 'stats.js', 'training.js', 'import.js', 'endings.js', 'plan.js', 'openings.js', 'repertoire.js', 'data/openings.txt', 'data/puzzles.txt', 'data/counter.txt', 'engine.js', 'manifest.webmanifest',
   'vendor/chess.js', 'vendor/stockfish-19-lite-single.js', 'vendor/stockfish-19-lite-single.wasm',

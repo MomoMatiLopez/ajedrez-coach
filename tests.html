@@ -12,11 +12,13 @@ import { deviation, nameOf, parseNames } from './openings.js';
 import { OPENINGS, buildRepertoire } from './repertoire.js';
 import { ANSWER, CATS, newState, parseCounter, threatText, parsePuzzles, pickPuzzle, score, weights } from './training.js';
 import { phaseOf, progress, summarize } from './stats.js';
-import { review, see, hanging, hint, threat, classify, pickMove, LEVELS, uci } from './coach.js';
+import { review, see, hanging, hint, threat, classify, pickMove, LEVELS, standing, uci } from './coach.js';
 const res = [], A = { depth: 15, movetime: 900 };
 const ok = (name, cond, info = '') => res.push({ ok: !!cond, name, info });
 const after = sans => { const c = new Chess(); sans.split(' ').filter(Boolean).forEach(s => c.move(s)); return c.fen(); };
 const START = after('');
+ok('estado de la partida en palabras', [0, 100, 300, 800, -100, -300, -800, 9997, -9999].map(standing).join() ===
+  'Igualado,Algo mejor,Ventaja clara,Ganando,Algo peor,Desventaja clara,Perdiendo,Mate en 3 a tu favor,Mate en 1 en tu contra');
 
 // [nombre, FEN, jugada, clases aceptadas, texto esperado]
 const bad = ['mistake', 'blunder'], good = ['best', 'excellent', 'good'];
