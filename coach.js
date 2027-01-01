@@ -29,6 +29,7 @@ export function winPct(cp) {
 
 export const CLASSES = {
   forced: { label: 'Única jugada', icon: '□', tone: 'ok' },
+  great: { label: 'Gran jugada', icon: '!', tone: 'great' },
   best: { label: 'La mejor', icon: '★', tone: 'great' },
   excellent: { label: 'Excelente', icon: '✓', tone: 'great' },
   good: { label: 'Buena', icon: '✓', tone: 'ok' },
@@ -95,14 +96,16 @@ export function pvGain(fen, pv, maxPlies = 6) {
   const me = ch.turn();
   const start = balance(ch, me);
   const sans = [];
+  let lastCapture = 0;
   for (let i = 0; i < pv.length && i < maxPlies + 4; i++) {
     const next = ch.moves({ verbose: true }).find(m => uci(m) === pv[i]);
     if (!next) break;
     if (i >= maxPlies && !next.captured) break;
     ch.move(next);
     sans.push(next.san);
+    if (next.captured) lastCapture = i;
   }
-  return { gain: balance(ch, me) - start, sans };
+  return { gain: balance(ch, me) - start, sans: sans.slice(0, lastCapture + 1) };
 }
 
 // ¿La pieza que acaba de mover a `sq` ataca dos o más objetivos valiosos?
@@ -145,7 +148,7 @@ export function lineTactic(chAfter, sq) {
 
 const movesN = n => (n === 1 ? 'en una jugada' : `en ${n} jugadas`);
 const listEs = a => (a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' y ' + a.at(-1));
-const line = sans => sans.slice(0, 5).map(sanEs).join(', ');
+const line = sans => sans.map(sanEs).join(', ');
 
 // Idea general de una jugada tranquila. null si no hay nada claro que decir.
 function idea(fen, move) {
@@ -197,60 +200,62 @@ function reasonBad({ fen, u, before, after }) {
   const replyUci = reply?.pv[0];
   const red = replyUci ? [{ ...parseUci(replyUci), color: 'red' }] : [];
 
-  if (ch.isStalemate()) return { text: 'Ahogaste al rey rival: la partida termina en tablas.', arrows: [] };
-  if (ch.isDraw()) return { text: 'Con esta jugada la partida termina en tablas, y estabas mejor.', arrows: [] };
+  if (ch.isStalemate()) return { theme: 'draw', text: 'Ahogaste al rey rival: la partida termina en tablas.', arrows: [] };
+  if (ch.isDraw()) return { theme: 'draw', text: 'Con esta jugada la partida termina en tablas, y estabas mejor.', arrows: [] };
 
   if (reply?.mate > 0 && !(bestLine.mate < 0)) {
     const r = play(fenAfter, replyUci).move;
-    return { text: `Le permites dar mate ${movesN(reply.mate)}, empezando con ${sanEs(r.san)}.`, arrows: red };
+    return { theme: 'mate', text: `Le permites dar mate ${movesN(reply.mate)}, empezando con ${sanEs(r.san)}.`, arrows: red };
   }
-  if (bestLine.mate > 0) return { text: `Tenías mate ${movesN(bestLine.mate)} y se escapó.`, arrows: [], missed: true };
+  if (bestLine.mate > 0) return { theme: 'missed', text: `Tenías mate ${movesN(bestLine.mate)} y se escapó.`, arrows: [], missed: true };
 
   const missed = tactic(fen, before.best, bestLine.pv);
   // Si la posición sigue sin ser mala, lo importante es lo que dejaste pasar.
   if (missed && -reply.cp > -60)
-    return { text: 'Se te pasó una oportunidad mejor.', detail: `${bestTxt} ${missed}.`, arrows: [], missed: true };
+    return { theme: 'missed', text: 'Se te pasó una oportunidad mejor.', detail: `${bestTxt} ${missed}.`, arrows: [], missed: true };
 
   if (replyUci) {
     const { ch: chR, move: r } = play(fenAfter, replyUci);
     const rTxt = sanEs(r.san);
     const pv = pvGain(fenAfter, reply.pv);
-    if (r.captured && see(new Chess(fenAfter), r.to) >= 1) {
+    // Si recapturan pero igual saliste ganando, el problema es otro.
+    const loses = see(new Chess(fenAfter), r.to) - (r.to === move.to && move.captured ? VALUE[move.captured] : 0);
+    if (r.captured && loses >= 1) {
       const lost = el(r.captured);
       if (r.to === move.to) {
         if (move.captured)
-          return { text: `Ese cambio no te conviene: capturas ${un(move.captured)}, pero ${rTxt} se lleva ${lost}.`, arrows: red };
-        return { text: `${cap(lost)} no está a salvo en ${move.to}: el rival puede jugar ${rTxt}.`, arrows: red };
+          return { theme: 'hang', text: `Ese cambio no te conviene: capturas ${un(move.captured)}, pero ${rTxt} se lleva ${lost}.`, arrows: red };
+        return { theme: 'hang', text: `${cap(lost)} no está a salvo en ${move.to}: el rival puede jugar ${rTxt}.`, arrows: red };
       }
       const guarded = new Chess(fen).attackers(r.to, me).includes(move.from);
       const already = hanging(fen, me).some(h => h.square === r.to);
-      if (already) return { text: `${cap(lost)} de ${r.to} estaba bajo ataque y sigue en peligro: ahora viene ${rTxt}.`, arrows: red };
-      if (guarded) return { text: `${cap(el(move.piece))} defendía ${r.to}. Al moverl${fem(move.piece) ? 'a' : 'o'}, ${rTxt} gana ${lost}.`, arrows: red };
-      return { text: `Dejas ${lost} de ${r.to} en peligro: el rival puede jugar ${rTxt}.`, arrows: red };
+      if (already) return { theme: 'ignored', text: `${cap(lost)} de ${r.to} estaba bajo ataque y sigue en peligro: ahora viene ${rTxt}.`, arrows: red };
+      if (guarded) return { theme: 'hang', text: `${cap(el(move.piece))} defendía ${r.to}. Al moverl${fem(move.piece) ? 'a' : 'o'}, ${rTxt} gana ${lost}.`, arrows: red };
+      return { theme: 'hang', text: `Dejas ${lost} de ${r.to} en peligro: el rival puede jugar ${rTxt}.`, arrows: red };
     }
     if (pv.gain >= 1) {
       const fork = forkTargets(chR, r.to);
       if (fork.length)
-        return { text: `Permites un ataque doble: ${rTxt} amenaza a la vez ${listEs(fork.map(t => `tu ${NAME[t.type]}`))}.`, arrows: red };
+        return { theme: 'tactic', text: `Permites un ataque doble: ${rTxt} amenaza a la vez ${listEs(fork.map(t => `tu ${NAME[t.type]}`))}.`, arrows: red };
       const lt = lineTactic(chR, r.to);
       if (lt)
-        return { text: `Permites una ${lt.kind}: con ${rTxt}, tu ${NAME[lt.front.type]} queda en línea con tu ${NAME[lt.back.type]}.`, arrows: red };
+        return { theme: 'tactic', text: `Permites una ${lt.kind}: con ${rTxt}, tu ${NAME[lt.front.type]} queda en línea con tu ${NAME[lt.back.type]}.`, arrows: red };
       if (pv.gain >= 2)
-        return { text: `Pierdes material en pocas jugadas: ${line(pv.sans)}.`, arrows: red };
+        return { theme: 'tactic', text: `Pierdes material en pocas jugadas: ${line(pv.sans)}.`, arrows: red };
     }
   }
-  if (missed) return { text: 'Se te pasó una oportunidad mejor.', detail: `${bestTxt} ${missed}.`, arrows: [], missed: true };
+  if (missed) return { theme: 'missed', text: 'Se te pasó una oportunidad mejor.', detail: `${bestTxt} ${missed}.`, arrows: [], missed: true };
 
   const moveNo = +fen.split(' ')[5];
   const castling = fen.split(' ')[2];
   const canCastle = me === 'w' ? /[KQ]/.test(castling) : /[kq]/.test(castling);
   if (move.piece === 'k' && canCastle && !/^O-O/.test(move.san))
-    return { text: 'Al mover el rey pierdes el derecho a enrocar.', arrows: red };
+    return { theme: 'opening', text: 'Al mover el rey pierdes el derecho a enrocar.', arrows: red };
   if (moveNo <= 8 && move.piece === 'q')
-    return { text: 'Sacar la dama tan pronto le da al rival la oportunidad de atacarla mientras desarrolla.', arrows: red };
+    return { theme: 'opening', text: 'Sacar la dama tan pronto le da al rival la oportunidad de atacarla mientras desarrolla.', arrows: red };
   if (moveNo <= 10 && move.piece === 'p' && 'agh'.includes(move.to[0]))
-    return { text: 'En la apertura conviene más desarrollar piezas que mover los peones de los costados.', arrows: red };
-  return { text: 'La posición empeora un poco, sin perder nada de inmediato.', arrows: red };
+    return { theme: 'opening', text: 'En la apertura conviene más desarrollar piezas que mover los peones de los costados.', arrows: red };
+  return { theme: 'other', text: 'La posición empeora un poco, sin perder nada de inmediato.', arrows: red };
 }
 
 // Comentario completo sobre una jugada del usuario.
@@ -269,6 +274,7 @@ export function review({ fen, u, before, after }) {
   if (ch.isCheckmate()) return { ...out, text: '¡Jaque mate! Muy bien jugado.' };
   if (['inaccuracy', 'mistake', 'blunder'].includes(cls)) {
     const r = reasonBad({ fen, u, before, after: after ?? { lines: [] } });
+    if (r.theme === 'other' && cls !== 'inaccuracy') r.text = 'Con la mejor respuesta del rival, tu posición empeora bastante.';
     const why = tactic(fen, before.best, before.lines[0].pv) ?? idea(fen, best);
     return { ...out, ...r, bestWhy: why ? `${out.bestSan} ${why}.` : `Era mejor ${out.bestSan}.` };
   }
@@ -320,14 +326,16 @@ export function hint(fen, analysis, step) {
 
 // --- Rival ---
 // Cuanto más bajo el nivel, menos profundidad y más azar al elegir entre las jugadas.
+// elo: estimación con calibrar.js. Si cambias temp, depth o multipv, hay que volver a medir.
 export const LEVELS = [
-  { name: 'Principiante', temp: 220, depth: 4, multipv: 30 },
-  { name: 'Novato', temp: 120, depth: 5, multipv: 20 },
-  { name: 'Aficionado', temp: 70, depth: 6, multipv: 12 },
-  { name: 'Intermedio', temp: 40, depth: 8, multipv: 8 },
-  { name: 'Avanzado', temp: 22, depth: 10, multipv: 5 },
-  { name: 'Experto', temp: 10, depth: 12, multipv: 3 },
-  { name: 'Maestro', temp: 0, depth: 16, multipv: 1 },
+  { name: 'Principiante', elo: '~600', temp: 222, depth: 6, multipv: 24 },
+  { name: 'Novato', elo: '~800', temp: 172, depth: 6, multipv: 24 },
+  { name: 'Aprendiz', elo: '~1000', temp: 137, depth: 6, multipv: 24 },
+  { name: 'Aficionado', elo: '~1200', temp: 110, depth: 6, multipv: 24 },
+  { name: 'Intermedio', elo: '~1400', temp: 79, depth: 6, multipv: 24 },
+  { name: 'Avanzado', elo: '~1700', temp: 52, depth: 6, multipv: 24 },
+  { name: 'Experto', elo: '~2000', temp: 42, depth: 7, multipv: 12 },
+  { name: 'Máximo', elo: '3000+', temp: 0, depth: 16, multipv: 1 },
 ];
 
 export function pickMove(analysis, temp, rnd = Math.random) {

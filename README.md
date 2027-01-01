@@ -4,6 +4,9 @@ App web instalable (PWA) para jugar contra Stockfish con un coach que comenta tu
 No tiene servidor: son archivos estáticos y funciona sin conexión después de la primera carga.
 
 - `coach.js`: clasificación, explicaciones, pistas y niveles del rival (`LEVELS`).
+- `review.js`: revisión de la partida completa (precisión, momentos clave, consejo).
+- `practice.js`: repasos espaciados de tus errores.
+- `calibrar.js`: mide el Elo de los niveles; la app no lo usa.
 - `app.js`: pantalla y flujo de la partida. `engine.js`: comunicación con Stockfish.
 - `tests.html`: pruebas del coach; se abre en el navegador.
 
