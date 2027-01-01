@@ -7,7 +7,7 @@ import { analyzeGame, buildReview, gameFromPgn } from './review.js';
 import { INTERVALS, addCard, dayStart, dueCards, grade, isLearned, whenText, worth } from './practice.js';
 import { deviation, nameOf, parseNames } from './openings.js';
 import { OPENINGS, buildRepertoire } from './repertoire.js';
-import { CATS, newState, parsePuzzles, pickPuzzle, score, weights } from './training.js';
+import { ANSWER, CATS, newState, parseCounter, threatText, parsePuzzles, pickPuzzle, score, weights } from './training.js';
 import { phaseOf, progress, summarize } from './stats.js';
 import { review, see, hanging, hint, threat, classify, pickMove, LEVELS, uci } from './coach.js';
 const res = [], A = { depth: 15, movetime: 900 };
@@ -125,6 +125,21 @@ ok('revisor: se puede cancelar', (await run) === false);
   ok('puzzles: no se repiten', pickPuzzle(ps, seen, w, 'pin', rnd) === null);
   const up = score(st, { id: 'a', rating: 900, cats: ['pin'] }, true), dn = score(up, { id: 'b', rating: 900, cats: ['pin'] }, false);
   ok('puzzles: el nivel sube y baja', up.rating === 930 && dn.rating < 930 && dn.cats.pin.join() === '2,1' && dn.seen.join() === 'a,b', `${up.rating}, ${dn.rating}`);
+}
+// Contraataque
+{
+  const ps = parseCounter(await (await fetch('data/counter.txt', { cache: 'no-store' })).text()), bad = [], n = {};
+  for (const p of ps) {
+    try {
+      const c = new Chess(p.fen); let start;
+      p.moves.forEach((u, i) => { c.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] }); if (!i) start = c.fen(); if (i === 1 && (p.kind === 'check') !== c.isCheck()) throw 0; });
+      if (p.moves.length % 2 || !ANSWER[p.kind] || !/ mate$|para ganar/.test(threatText(start, p.threat))) throw 0;
+      n[p.kind] = (n[p.kind] ?? 0) + 1;
+    } catch { bad.push(p.id); }
+  }
+  ok('contraataque: posiciones y amenazas válidas', ps.length > 300 && !bad.length, `${JSON.stringify(n)}, mal: ${bad.length} ${bad.slice(0, 5)}`);
+  const share = n.defend / ps.length;
+  ok('contraataque: mezcla ataque y defensa', share > 0.2 && share < 0.45, `${Math.round(share * 100)}% defensa`);
 }
 // Aperturas
 {

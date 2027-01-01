@@ -8,8 +8,8 @@ import csv, io, random, sys, urllib.request
 from collections import defaultdict
 from compression import zstd
 from pathlib import Path
+from puzzles_io import Limited, URL
 
-URL = 'https://database.lichess.org/lichess_db_puzzle.csv.zst'
 MB = int(sys.argv[1]) if len(sys.argv) > 1 else 60
 PER_CELL, STEP = 45, 200
 CATS = {  # tema propio: etiquetas de Lichess
@@ -17,15 +17,6 @@ CATS = {  # tema propio: etiquetas de Lichess
     'pin': {'pin'}, 'skewer': {'skewer'}, 'discovered': {'discoveredAttack'}, 'defense': {'defensiveMove'},
     'trapped': {'trappedPiece'}, 'removal': {'deflection', 'capturingDefender'}, 'promotion': {'promotion', 'advancedPawn'},
 }
-
-class Limited(io.RawIOBase):
-    """Corta la descarga al llegar al límite."""
-    def __init__(self, src, limit): self.src, self.left = src, limit
-    def readable(self): return True
-    def readinto(self, b):
-        data = self.src.read(min(len(b), self.left)) if self.left > 0 else b''
-        b[:len(data)] = data; self.left -= len(data)
-        return len(data)
 
 cells, total = defaultdict(list), 0
 req = urllib.request.Request(URL, headers={'User-Agent': 'puzzle-sampler'})

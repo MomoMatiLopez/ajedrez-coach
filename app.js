@@ -2,7 +2,7 @@ import { Chess } from './vendor/chess.js';
 import { Engine } from './engine.js';
 import { deviation, family, nameOf, parseNames } from './openings.js';
 import { OPENINGS, buildRepertoire } from './repertoire.js';
-import { CATS, REMEDY, newState, parsePuzzles, pickPuzzle, score, weights } from './training.js';
+import { ANSWER, CATS, REMEDY, newState, parseCounter, parsePuzzles, threatText, pickPuzzle, score, weights } from './training.js';
 import { CAUSES, PHASES, phaseOf, progress, summarize } from './stats.js';
 import { addCard, dueCards, grade, isLearned, whenText, worth } from './practice.js';
 import { analyzeGame, buildReview, gameFromPgn, isBad, positions } from './review.js';
@@ -340,12 +340,12 @@ function endPractice() {
 }
 
 // ---------- Puzzles ----------
-let puzzles = null;
-async function loadPuzzles() {
-  if (puzzles) return puzzles;
-  const r = await fetch('data/puzzles.txt');
+const pools = {};
+async function loadPuzzles(name) {
+  if (pools[name]) return;
+  const r = await fetch(`data/${name}.txt`);
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  return puzzles = parsePuzzles(await r.text());
+  pools[name] = (name === 'counter' ? parseCounter : parsePuzzles)(await r.text());
 }
 const loadTactics = () => ({ ...newState(), ...load('tactics') });
 const later = (ms, fn) => { const mine = gen; setTimeout(() => { if (mine === gen) fn(); }, ms); };
@@ -354,10 +354,11 @@ async function openPuzzles(only = null) {
   reset();
   rv = null;
   pr = { kind: 'puzzle', only, ch: new Chess(), view: 'w', state: 'check' };
-  say('info', 'Puzzles', 'Cargando…');
+  pr.pool = only === 'counter' ? 'counter' : 'puzzles';
+  say('info', only === 'counter' ? 'Contraataque' : 'Puzzles', 'Cargando…');
   render();
   const mine = gen;
-  try { await loadPuzzles(); } catch {
+  try { await loadPuzzles(pr.pool); } catch {
     if (mine === gen) say('awful', 'No pude cargar los puzzles', 'Conéctate a internet y vuelve a intentar.', '', '!');
     return;
   }
@@ -366,14 +367,14 @@ async function openPuzzles(only = null) {
 
 function nextPuzzle() {
   reset();
-  const st = loadTactics(), p = pickPuzzle(puzzles, st, weights(progress(myGames()).themes, st), pr.only);
+  const st = loadTactics(), p = pickPuzzle(pools[pr.pool], st, weights(progress(myGames()).themes, st), pr.only);
   if (!p) { pr.state = 'check'; say('great', '¡Los hiciste todos!', 'No quedan puzzles nuevos de este tema.', '', '★'); return render(); }
   const ch = new Chess(p.fen);
-  Object.assign(pr, { p, ch, view: ch.turn() === 'w' ? 'b' : 'w', i: 0, state: 'check', clean: true, scored: false, step: 0, wrong: null, start: null });
+  Object.assign(pr, { p, ch, view: ch.turn() === 'w' ? 'b' : 'w', i: 0, state: 'check', clean: true, scored: false, seenThreat: false, step: 0, wrong: null, start: null });
   askPuzzle();
   render();
   // La primera jugada es del rival.
-  later(500, () => { puzzleStep(); pr.start = pr.ch.fen(); pr.state = 'ask'; render(); });
+  later(500, () => { puzzleStep(); pr.start = pr.ch.fen(); pr.state = 'ask'; askPuzzle(); render(); });
 }
 
 function puzzleStep() {
@@ -384,8 +385,12 @@ function puzzleStep() {
 }
 
 function askPuzzle() {
+  if (pr.p.kind && pr.i <= 1) {
+    return say('info', pr.view === 'w' ? 'Juegan blancas' : 'Juegan negras', 'El rival te amenaza. ¿Contraatacas o te defiendes?',
+      pr.seenThreat ? `Amenaza ${threatText(pr.start, pr.p.threat)}.` : 'Pista te muestra la amenaza sin descontar puntos.', '⚔');
+  }
   say('info', pr.view === 'w' ? 'Juegan blancas' : 'Juegan negras', pr.i > 1 ? 'Bien. ¿Y ahora?' : 'Encuentra la mejor jugada.',
-    pr.only ? `Tema: ${CATS[pr.only][0].toLowerCase()}.` : '', '?');
+    pr.only && !pr.p.kind ? `Tema: ${CATS[pr.only][0].toLowerCase()}.` : '', '?');
 }
 
 // Cuenta el resultado una sola vez, al primer fallo o ayuda, o al resolverlo.
@@ -432,11 +437,18 @@ async function puzzleMove(u, dragged) {
 }
 
 function puzzleHint(solve) {
+  if (pr.p.kind && !solve && pr.i === 1 && !pr.seenThreat) {
+    pr.seenThreat = true;
+    arrows = [{ ...parseUci(pr.p.threat), color: 'red' }];
+    askPuzzle();
+    return render();
+  }
   pr.clean = false;
   scorePuzzle(false);
   pr.step++;
   if (!solve && pr.step === 1) {
     marks = [pr.p.moves[pr.i].slice(0, 2)];
+    arrows = [];
     const piece = PIECE[pr.ch.get(marks[0]).type];
     say('info', 'Pista', `Mueve ${piece === 'dama' || piece === 'torre' ? 'la' : 'el'} ${piece} de ${marks[0]}.`, 'Toca Pista otra vez para ver la solución.', '?');
     return render();
@@ -451,8 +463,10 @@ function finishPuzzle() {
   // Los que no salieron a la primera vuelven en la práctica.
   if (!pr.clean) saveCards(addCard(loadCards(), { fen: pr.start, san: pr.wrong, cls: 'blunder', puzzle: true }));
   const [name, idea] = CATS[pr.p.cat], st = loadTactics();
+  const counter = pr.p.kind && `Amenazaba ${threatText(pr.start, pr.p.threat)}. ${ANSWER[pr.p.kind]}`;
+  const title = !pr.p.kind ? '¡Resuelto!' : pr.p.kind === 'defend' ? '¡Buena defensa!' : '¡Buen contraataque!';
   pr.state = 'done';
-  say(pr.clean ? 'great' : 'info', pr.clean ? '¡Resuelto!' : 'Así era', `${name}. ${idea}`,
+  say(pr.clean ? 'great' : 'info', pr.clean ? title : 'Así era', counter || `${name}. ${idea}`,
     `Tu nivel de puzzles: ${st.rating} (${pr.delta >= 0 ? '+' : '−'}${Math.abs(pr.delta)}).${pr.clean ? '' : ' Volverá en la práctica.'}`, pr.clean ? '★' : '→');
   render();
 }
@@ -611,6 +625,8 @@ function openTrain() {
   const dueLines = dueCards(loadLines()).length;
   $('btn-openings').textContent = dueLines ? `Aperturas (${dueLines} por repasar)` : 'Aperturas';
   $('openings-info').textContent = `Líneas empezadas: ${loadLines().length} de ${LINES.length}.`;
+  const [n, good] = st.cats.counter ?? [0, 0];
+  $('counter-info').textContent = n ? `Resueltas: ${good} de ${n}.` : 'El rival te amenaza: ¿contraatacas o te defiendes?';
   $('dlg-train').showModal();
 }
 
@@ -685,8 +701,8 @@ function renderPractice() {
   }
   $('btn-pnext').hidden = false;
   if (pr.kind === 'puzzle') {
-    $('rival').textContent = 'Puzzles';
-    $('status').textContent = pr.only ? CATS[pr.only][0] : 'A tu medida';
+    $('rival').textContent = pr.only === 'counter' ? 'Contraataque' : 'Puzzles';
+    $('status').textContent = pr.only === 'counter' ? '¿Atacar o defender?' : pr.only ? CATS[pr.only][0] : 'A tu medida';
     $('btn-phint').disabled = $('btn-psolve').disabled = pr.state !== 'ask';
     $('btn-pnext').disabled = pr.state !== 'done';
     $('evalbar').hidden = true;
@@ -1084,8 +1100,9 @@ $('btn-practice').onclick = () => (dueCards(loadCards()).length ? openPractice()
 $('btn-practice2').onclick = () => { $('dlg-train').close(); openPractice(); };
 $('btn-train').onclick = openTrain;
 $('btn-puzzles').onclick = () => { $('dlg-train').close(); openPuzzles(); };
-$('puzzle-cat').innerHTML = '<option value="">Elegir…</option>' + Object.entries(CATS).map(([k, [name]]) => `<option value="${k}">${name}</option>`).join('');
+$('puzzle-cat').innerHTML = '<option value="">Elegir…</option>' + Object.entries(CATS).filter(([k]) => k !== 'counter').map(([k, [name]]) => `<option value="${k}">${name}</option>`).join('');
 $('puzzle-cat').onchange = e => { if (e.target.value) { $('dlg-train').close(); openPuzzles(e.target.value); } };
+$('btn-counter').onclick = () => { $('dlg-train').close(); openPuzzles('counter'); };
 $('btn-openings').onclick = () => { $('dlg-train').close(); openOpenings(); };
 $('openings').addEventListener('click', e => {
   const key = e.target.closest('[data-line]')?.dataset.line;

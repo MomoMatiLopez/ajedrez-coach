@@ -1,4 +1,6 @@
 // Puzzles de Lichess (CC0) elegidos según tus errores y tu nivel. Solo lógica, sin pantalla.
+import { Chess } from './vendor/chess.js';
+import { parseUci, sanEs } from './coach.js';
 
 export const CATS = {
   hanging: ['Piezas sin defensa', 'Antes de mover, busca piezas rivales que nadie protege.'],
@@ -13,6 +15,7 @@ export const CATS = {
   mate2: ['Mate en 2', 'Empieza por los jaques que dejan al rey con pocas salidas.'],
   mate3: ['Mate en 3', 'Calcula solo jugadas forzadas: jaques, capturas y amenazas de mate.'],
   promotion: ['Coronación', 'Un peón avanzado vale mucho: busca cómo abrirle paso.'],
+  counter: ['Contraataque', 'Ante una amenaza, mira primero tus jaques, capturas y amenazas. Si no hay nada más fuerte, defiende.'],
 };
 
 // Qué puzzles ayudan con cada causa de error de tus partidas.
@@ -33,6 +36,30 @@ export function parsePuzzles(text) {
     return { id, fen: fen + ' 0 1', moves: moves.split(' '), rating: +rating, cats: cats.split(',') };
   });
 }
+
+// Posiciones del modo contraataque: kind dice cómo se responde y threat es lo que amenaza el rival.
+export function parseCounter(text) {
+  return text.trim().split(/\r?\n/).map(l => {
+    const [id, fen, moves, rating, kind, threat] = l.split('|');
+    return { id, fen: fen + ' 0 1', moves: moves.split(' '), rating: +rating, cats: ['counter'], kind, threat };
+  });
+}
+
+// La amenaza en palabras. fen: posición con tu turno.
+export function threatText(fen, uci) {
+  const f = fen.split(' ');
+  f[1] = f[1] === 'w' ? 'b' : 'w'; f[3] = '-';
+  const ch = new Chess(f.join(' ')), m = ch.move(parseUci(uci)), san = sanEs(m.san).replace(/[+#]/, '');
+  const name = { n: 'tu caballo', b: 'tu alfil', r: 'tu torre', q: 'tu dama' }[m.captured];
+  return ch.isCheckmate() ? `${san} mate` : name ? `${san}, para ganar ${name}` : san;
+}
+
+export const ANSWER = {
+  check: 'El jaque va primero: obliga al rival a responder y su amenaza tiene que esperar.',
+  capture: 'En vez de defenderte, capturas primero: ganas más de lo que pierdes.',
+  threat: 'Puedes ignorarlo, porque tu amenaza es más fuerte que la suya.',
+  defend: 'Aquí tocaba ocuparse de la amenaza primero: no tenías un ataque más fuerte.',
+};
 
 // themes: [[causa, veces]]. Todos los temas salen algo; los que más te cuestan, mucho más.
 export function weights(themes, state) {
