@@ -7,6 +7,8 @@ No tiene servidor: son archivos estáticos y funciona sin conexión después de 
 - `review.js`: revisión de la partida completa (precisión, momentos clave, consejo).
 - `practice.js`: repasos espaciados de tus errores.
 - `training.js`, `stats.js`: puzzles según tus errores y estadísticas.
+- `repertoire.js`, `openings.js`: líneas comentadas del entrenador y reconocimiento de aperturas.
+- `data/openings.txt`: nombres en español, desde lichess-org/chess-openings (CC0), con `tools/openings.py`.
 - `data/puzzles.txt`: selección de la base de Lichess (CC0), generada con `tools/puzzles.py`.
 - `calibrar.js`: mide el Elo de los niveles; la app no lo usa.
 - `app.js`: pantalla y flujo de la partida. `engine.js`: comunicación con Stockfish.

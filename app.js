@@ -1,9 +1,11 @@
 import { Chess } from './vendor/chess.js';
 import { Engine } from './engine.js';
+import { deviation, family, nameOf, parseNames } from './openings.js';
+import { OPENINGS, buildRepertoire } from './repertoire.js';
 import { CATS, REMEDY, newState, parsePuzzles, pickPuzzle, score, weights } from './training.js';
 import { CAUSES, PHASES, phaseOf, progress, summarize } from './stats.js';
 import { addCard, dueCards, grade, isLearned, whenText, worth } from './practice.js';
-import { analyzeGame, buildReview, gameFromPgn, isBad } from './review.js';
+import { analyzeGame, buildReview, gameFromPgn, isBad, positions } from './review.js';
 import { CLASSES, LEVELS, hint, parseUci, pickMove, review, sanEs, threat, uci, winPct } from './coach.js';
 
 const $ = id => document.getElementById(id);
@@ -24,7 +26,7 @@ let phase = 'idle';      // player | review | paused | bot | over
 let info = {};           // número de jugada -> {p, l, c, t} para las estadísticas
 let gameId = Date.now(), tries = [];   // tries: errores que reintentaste
 let rv = null;           // revisión abierta: {game, data, ply}
-let pr = null;           // entrenamiento abierto. kind: 'cards' (tus errores) o 'puzzle'
+let pr = null;           // entrenamiento abierto. kind: 'cards' (tus errores), 'puzzle' o 'line' (aperturas)
 let playing = null;      // recorrido automático de la revisión: {target, timer}
 let selected = null, marks = [], arrows = [], hintStep = 0;
 
@@ -96,6 +98,8 @@ async function playerMove(u, dragged) {
   const stop = settings.pause !== 'never' && (r.cls === 'blunder' || (r.cls === 'mistake' && settings.pause === 'mistake'));
   if (!stop) {
     if (r.cls === 'inaccuracy' && !r.detail) $('coach-more').textContent = r.bestWhy;
+    const dev = offBook(fen, u);
+    if (dev) $('coach-more').textContent = dev;
     return nextTurn();
   }
   phase = 'paused';
@@ -195,7 +199,7 @@ function archive(result) {
   const moves = ch.history({ verbose: true }).map(uci), old = loadGames().find(g => g.id === gameId);
   const same = old && old.moves.join() === moves.join();
   const stats = summarize([...Object.values(info), ...tries.map(t => ({ p: phaseOf(t.fen), l: 0, c: t.cls, t: t.theme, x: true }))]);
-  saveRecord({ id: gameId, moves, me, tries, result, stats, title: `${result} contra ${LEVELS[settings.level].name}`, evals: same ? old.evals : undefined });
+  saveRecord({ id: gameId, moves, me, tries, result, stats, opening: openingOf(ch.history({ verbose: true })), title: `${result} contra ${LEVELS[settings.level].name}`, evals: same ? old.evals : undefined });
 }
 
 async function openReview(game) {
@@ -211,6 +215,9 @@ async function openReview(game) {
   if (game.id) saveRecord(game);
   if (!done || mine !== gen) return;
   rv.data = buildReview(game);
+  game.opening ??= openingOf(rv.data.moves);
+  const off = rv.data.plies.find(p => p.mine && offBook(p.fen, game.moves[p.ply - 1]));
+  if (off) off.more = `${off.more} ${offBook(off.fen, game.moves[off.ply - 1])}`.trim();
   if (!isImported(game)) { cardsFromReview(); countGame(); }
   goTo(0);
 }
@@ -305,6 +312,7 @@ function finishCard(title, text, icon) {
 async function practiceHint(solve) {
   if (pr?.state !== 'ask') return;
   if (pr.kind === 'puzzle') return puzzleHint(solve);
+  if (pr.kind === 'line') return lineHint(solve);
   const mine = gen, a = await pr.before;
   if (!a || mine !== gen || pr.state !== 'ask') return;
   pr.clean = false;
@@ -449,6 +457,143 @@ function finishPuzzle() {
   render();
 }
 
+// ---------- Aperturas ----------
+const { lines: LINES, book: BOOK } = buildRepertoire();
+let names = null;
+fetch('data/openings.txt').then(r => (r.ok ? r.text() : '')).then(t => { if (t) { names = parseNames(t); render(); } }).catch(() => { /* sin nombres */ });
+const openingOf = moves => (names ? nameOf(names, moves.map(m => m.after)) : null) ?? undefined;
+const loadLines = () => load('lines').list ?? [];
+const lineCard = key => loadLines().find(c => c.key === key);
+const studied = () => new Set(loadLines().map(c => c.key.split('/')[0]));
+function offBook(fen, u) {
+  const m = deviation(BOOK, studied(), fen, u);
+  return m ? `En tu repertorio (${m.opening.name}) aquí va ${sanEs(m.san)}. ${m.note}` : '';
+}
+const linesOf = id => LINES.filter(l => l.opening.id === id);
+
+function openOpenings() {
+  const now = Date.now();
+  $('openings').innerHTML = OPENINGS.map(o => {
+    const all = linesOf(o.id), known = all.filter(l => lineCard(l.key)).length;
+    return `<details data-id="${o.id}"><summary><span>${o.name}</span><small>${known} de ${all.length}</small></summary>
+      <p><b>Con ${o.side === 'w' ? 'blancas' : 'negras'}.</b> ${o.idea}</p><p><b>El rival:</b> ${o.rival}</p>
+      ${all.map(l => {
+        const c = lineCard(l.key);
+        const st = !c ? 'Nueva' : isLearned(c) ? 'Aprendida' : c.due <= now ? 'Toca repasar' : whenText(c);
+        return `<button type="button" class="line" data-line="${l.key}">${l.name}<small>${st}</small></button>`;
+      }).join('')}</details>`;
+  }).join('');
+  $('dlg-openings').showModal();
+}
+
+// Una línea nueva se aprende con flechas y después se repite de memoria.
+function openLine(key, recall = !!lineCard(key)) {
+  reset();
+  rv = null;
+  const line = LINES.find(l => l.key === key);
+  pr = { kind: 'line', line, recall, ch: new Chess(), view: line.opening.side, i: 0, state: 'check', clean: true, step: 0, note: '' };
+  say('info', line.name, recall ? 'De memoria: juega tus jugadas.' : 'Sigue las flechas y lee la idea de cada jugada.');
+  render();
+  later(line.opening.side === 'w' ? 300 : 900, lineTurn);
+}
+
+function lineTurn() {
+  const m = pr.line.moves[pr.i];
+  if (!m) return finishLine();
+  if (!m.mine) {
+    const moved = pr.ch.move(parseUci(m.uci));
+    pr.i++;
+    pr.note = m.note ? `${sanEs(m.san)}: ${m.note}` : `El rival juega ${sanEs(m.san)}.`;
+    arrows = []; marks = [];
+    render();
+    slide([moved]);
+    if (!pr.line.moves[pr.i]) { say('info', pr.line.name, pr.note); return later(1400, finishLine); }
+    return lineTurn();
+  }
+  pr.state = 'ask'; pr.step = 0;
+  const no = +m.fen.split(' ')[5];
+  if (pr.recall) say('info', `Jugada ${no}: te toca`, pr.note || '¿Cómo empieza esta línea?', '', '?');
+  else {
+    arrows = [{ from: m.uci.slice(0, 2), to: m.uci.slice(2, 4), color: 'green' }];
+    say('great', `${no}. ${sanEs(m.san)}`, m.note, pr.note, '♟');
+  }
+  render();
+}
+
+function lineMove(u, dragged) {
+  const m = pr.line.moves[pr.i], moved = pr.ch.move(parseUci(u));
+  selected = null; marks = []; arrows = [];
+  pr.state = 'check';
+  render();
+  slide([moved], { dragged });
+  if (u === m.uci) {
+    pr.i++;
+    if (pr.recall) say('great', `¡Bien! ${sanEs(m.san)}`, m.note, '', '✓');
+    return later(pr.recall ? 900 : 500, lineTurn);
+  }
+  pr.clean = false;
+  say('warn', `${sanEs(moved.san)} no es la de esta línea`, pr.recall ? 'Piensa en la idea de la apertura.' : 'Sigue la flecha.', pr.recall ? pr.line.opening.idea : '', '!');
+  later(900, () => {
+    const back = pr.ch.undo();
+    pr.state = 'ask';
+    if (!pr.recall || pr.step) arrows = [{ from: m.uci.slice(0, 2), to: m.uci.slice(2, 4), color: 'green' }];
+    pr.step++;
+    render();
+    slide([back], { back: true });
+  });
+}
+
+function lineHint(solve) {
+  const m = pr.line.moves[pr.i];
+  pr.clean = false;
+  if (solve || pr.step) {
+    arrows = [{ from: m.uci.slice(0, 2), to: m.uci.slice(2, 4), color: 'green' }];
+    say('info', `Va ${sanEs(m.san)}`, m.note, 'Juégala para seguir.', '→');
+  } else {
+    marks = [m.uci.slice(0, 2)];
+    say('info', 'Pista', `Se mueve la pieza de ${marks[0]}.`, pr.line.opening.idea, '?');
+  }
+  pr.step++;
+  render();
+}
+
+function finishLine() {
+  const { line, recall, clean } = pr;
+  pr.state = 'end';
+  arrows = []; marks = [];
+  if (!recall) {
+    say('great', 'Ahora sin flechas', 'Repite la línea de memoria para fijarla.', '', '★');
+    choices([['Repetir de memoria', () => openLine(line.key, true), 'main'], ['Más tarde', () => { exitReview(); openOpenings(); }]]);
+    return render();
+  }
+  const list = loadLines(), key = line.key;
+  const cards = grade(list.some(c => c.key === key) ? list : [...list, { key, box: 0, due: 0, seen: 0, ok: 0 }], key, clean);
+  store('lines', { list: cards });
+  const next = linesOf(line.opening.id).find(l => l.key !== key && (!lineCard(l.key) || (!isLearned(lineCard(l.key)) && lineCard(l.key).due <= Date.now())));
+  say(clean ? 'great' : 'info', clean ? '¡Línea completa!' : 'Línea terminada', clean ? 'La jugaste entera sin ayuda.' : 'Necesitaste algo de ayuda: la repasamos pronto.',
+    whenText(cards.find(c => c.key === key)), clean ? '★' : '→');
+  choices([
+    ...(line.moves.at(-1).san.includes('#') ? [] : [['Jugar desde aquí', () => playLine(line), 'main']]),
+    ...(next ? [['Otra línea', () => openLine(next.key)]] : []),
+    ['Volver', () => { exitReview(); openOpenings(); }],
+  ]);
+  render();
+}
+
+// Partida contra el rival elegido, empezando donde termina la línea.
+function playLine(line) {
+  if (!ch.isGameOver() && ch.history().length >= 10) archive('Sin terminar');
+  reset();
+  pr = null;
+  gameId = Date.now(); tries = []; info = {}; reviews = {};
+  ch = new Chess();
+  for (const m of line.moves) ch.move(parseUci(m.uci));
+  me = line.opening.side;
+  setEval(0);
+  say('info', line.name, `Sigue tú contra ${LEVELS[settings.level].name}.`, line.opening.idea);
+  nextTurn();
+}
+
 // ---------- Entrenar y progreso ----------
 // Las partidas importadas cuentan solo si las sumaste a tu práctica.
 const myGames = () => loadGames().filter(g => g.stats);
@@ -463,12 +608,15 @@ function openTrain() {
   $('puzzle-info').textContent = (st.n ? `Tu nivel: ${st.rating}. Resueltos: ${st.ok} de ${st.n}. ` : '')
     + (top ? `Más sobre: ${CAUSES[top[0]].toLowerCase()}.` : 'Se adaptan a tus errores a medida que juegas.');
   $('puzzle-cat').value = '';
+  const dueLines = dueCards(loadLines()).length;
+  $('btn-openings').textContent = dueLines ? `Aperturas (${dueLines} por repasar)` : 'Aperturas';
+  $('openings-info').textContent = `Líneas empezadas: ${loadLines().length} de ${LINES.length}.`;
   $('dlg-train').showModal();
 }
 
 const DAY = { day: 'numeric', month: 'short' };
 function openProgress() {
-  const g = progress(myGames()), st = loadTactics(), cards = loadCards(), learned = cards.filter(isLearned).length;
+  const g = progress(myGames().map(x => ({ ...x, opening: x.opening ?? openingOf(positions(x).moves) }))), st = loadTactics(), cards = loadCards(), learned = cards.filter(isLearned).length;
   const num = n => n.toLocaleString('es', { maximumFractionDigits: 1 });
   const tile = (label, value, note) => `<div><span>${label}</span><b>${value}</b><small>${note}</small></div>`;
   const bar = (label, value, pct, extra = '') => `<div class="bar"><span>${label}</span><span>${value}</span><i style="width:${pct}%"></i>${extra}</div>`;
@@ -480,6 +628,8 @@ function openProgress() {
     if (g.games > 1) parts.push(`<div><h3>Precisión por partida</h3>${lineChart(g.series)}</div>`);
     parts.push(`<div><h3>Precisión por fase</h3><div class="bars">${Object.entries(PHASES).filter(([k]) => g.phases[k] !== undefined)
       .map(([k, name]) => bar(name, g.phases[k] + '%', g.phases[k])).join('')}</div></div>`);
+    if (g.openings.length) parts.push(`<div><h3>Precisión en tus aperturas</h3><div class="bars">${g.openings.slice(0, 5).map(o =>
+      bar(o.name, `${o.acc}% en ${o.games} ${o.games === 1 ? 'partida' : 'partidas'}`, o.acc)).join('')}</div></div>`);
     if (g.themes.length) parts.push(`<div><h3>Qué te cuesta más</h3><div class="bars">${g.themes.slice(0, 5).map(([t, n]) =>
       bar(CAUSES[t], n, n / g.themes[0][1] * 100, REMEDY[t] ? `<button type="button" data-cat="${REMEDY[t][0]}">Entrenar: ${CATS[REMEDY[t][0]][0].toLowerCase()}</button>` : '')).join('')}</div></div>`);
   } else parts.push('<p>Termina una partida de al menos 5 jugadas y aquí verás tu precisión y qué errores repites.</p>');
@@ -523,6 +673,17 @@ function bindLine(s) {
 }
 
 function renderPractice() {
+  if (pr.kind === 'line') {
+    $('rival').textContent = pr.recall ? 'De memoria' : 'Aprender';
+    $('status').textContent = pr.line.name;
+    $('btn-phint').disabled = pr.state !== 'ask' || !pr.recall;
+    $('btn-psolve').disabled = pr.state !== 'ask' || !pr.recall;
+    $('btn-pnext').hidden = true;
+    $('nav-practice').hidden = !pr.recall || pr.state === 'end';
+    $('evalbar').hidden = true;
+    return;
+  }
+  $('btn-pnext').hidden = false;
   if (pr.kind === 'puzzle') {
     $('rival').textContent = 'Puzzles';
     $('status').textContent = pr.only ? CATS[pr.only][0] : 'A tu medida';
@@ -745,6 +906,8 @@ function render() {
       + (d ? `<button data-ply="${i + 1}" class="${i + 1 === rv.ply ? 'on' : ''}">${body}</button>` : `<b>${body}</b>`));
   });
   $('moves').innerHTML = rows.join('');
+  const shown = rv ? hist.slice(0, rv.ply || undefined) : hist;
+  $('opening').textContent = pr ? '' : openingOf(shown) ?? '';
   if (pr) return renderPractice();
   if (rv) {
     const on = $('moves').querySelector('.on');
@@ -836,7 +999,7 @@ async function tryMove(from, to, dragged) {
     if (!p || mine !== gen || !canMove()) { selected = null; render(); return true; }
     u = from + to + p;
   }
-  (pr ? (pr.kind === 'puzzle' ? puzzleMove : practiceMove) : playerMove)(u, dragged);
+  (pr ? { puzzle: puzzleMove, line: lineMove, cards: practiceMove }[pr.kind] : playerMove)(u, dragged);
   return true;
 }
 
@@ -923,6 +1086,11 @@ $('btn-train').onclick = openTrain;
 $('btn-puzzles').onclick = () => { $('dlg-train').close(); openPuzzles(); };
 $('puzzle-cat').innerHTML = '<option value="">Elegir…</option>' + Object.entries(CATS).map(([k, [name]]) => `<option value="${k}">${name}</option>`).join('');
 $('puzzle-cat').onchange = e => { if (e.target.value) { $('dlg-train').close(); openPuzzles(e.target.value); } };
+$('btn-openings').onclick = () => { $('dlg-train').close(); openOpenings(); };
+$('openings').addEventListener('click', e => {
+  const key = e.target.closest('[data-line]')?.dataset.line;
+  if (key) { $('dlg-openings').close(); openLine(key); }
+});
 $('btn-progress').onclick = () => { $('dlg-train').close(); openProgress(); };
 $('progress').addEventListener('click', e => {
   const cat = e.target.closest('[data-cat]')?.dataset.cat;

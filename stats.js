@@ -35,8 +35,9 @@ export function summarize(items) {
 export function progress(games, last = 20) {
   const used = games.filter(g => g.stats?.n >= 5).sort((a, b) => a.id - b.id).slice(-last);
   const mean = (list, f) => (list.length ? list.reduce((t, x) => t + f(x), 0) / list.length : null);
-  const phases = {}, themes = {};
-  for (const { stats } of used) {
+  const phases = {}, themes = {}, open = {};
+  for (const { stats, opening } of used) {
+    if (opening && stats.phases.ap?.[1]) { const o = open[opening.split(':')[0]] ??= [0, 0, 0]; o[0] += stats.phases.ap[0]; o[1] += stats.phases.ap[1]; o[2]++; }
     for (const [k, [a, n]] of Object.entries(stats.phases)) { const p = phases[k] ??= [0, 0]; p[0] += a; p[1] += n; }
     for (const [k, n] of Object.entries(stats.themes)) themes[k] = (themes[k] ?? 0) + n;
   }
@@ -48,6 +49,7 @@ export function progress(games, last = 20) {
     accBefore: prior.length === 5 ? Math.round(mean(prior, g => g.stats.acc)) : null,
     errors: mean(recent, g => g.stats.errors), errorsBefore: prior.length === 5 ? mean(prior, g => g.stats.errors) : null,
     phases: Object.fromEntries(Object.entries(phases).filter(([, v]) => v[1]).map(([k, [a, n]]) => [k, Math.round(a / n)])),
+    openings: Object.entries(open).map(([name, [a, n, games]]) => ({ name, acc: Math.round(a / n), games })).sort((a, b) => b.games - a.games),
     themes: Object.entries(themes).sort((a, b) => b[1] - a[1]),
   };
 }

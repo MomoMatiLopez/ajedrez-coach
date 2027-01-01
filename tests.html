@@ -5,6 +5,8 @@ import { Chess } from './vendor/chess.js';
 import { Engine } from './engine.js';
 import { analyzeGame, buildReview, gameFromPgn } from './review.js';
 import { INTERVALS, addCard, dayStart, dueCards, grade, isLearned, whenText, worth } from './practice.js';
+import { deviation, nameOf, parseNames } from './openings.js';
+import { OPENINGS, buildRepertoire } from './repertoire.js';
 import { CATS, newState, parsePuzzles, pickPuzzle, score, weights } from './training.js';
 import { phaseOf, progress, summarize } from './stats.js';
 import { review, see, hanging, hint, threat, classify, pickMove, LEVELS, uci } from './coach.js';
@@ -123,6 +125,18 @@ ok('revisor: se puede cancelar', (await run) === false);
   ok('puzzles: no se repiten', pickPuzzle(ps, seen, w, 'pin', rnd) === null);
   const up = score(st, { id: 'a', rating: 900, cats: ['pin'] }, true), dn = score(up, { id: 'b', rating: 900, cats: ['pin'] }, false);
   ok('puzzles: el nivel sube y baja', up.rating === 930 && dn.rating < 930 && dn.cats.pin.join() === '2,1' && dn.seen.join() === 'a,b', `${up.rating}, ${dn.rating}`);
+}
+// Aperturas
+{
+  const names = parseNames(await (await fetch('data/openings.txt', { cache: 'no-store' })).text());
+  const name = s => { const c = new Chess(); return nameOf(names, s.split(' ').map(m => { c.move(m); return c.fen(); })); };
+  ok('aperturas: nombres', /^Defensa Siciliana/.test(name('e4 c5')) && name('e4 e5 Nf3 Nc6 Bb5') === 'Apertura Española' && /^Defensa Caro-Kann/.test(name('e4 c6 d4 d5')), name('e4 c5 Nf3 d6 d4 cxd4 Nxd4 Nf6 Nc3 a6'));
+  ok('aperturas: conserva el nombre al salir de la teoría', /^Apertura Italiana/.test(name('e4 e5 Nf3 Nc6 Bc4 Bc5 a4 h6 h4 a6')));
+  const { lines, book } = buildRepertoire();   // lanza un error si hay jugadas ilegales o respuestas dobles
+  const empty = lines.flatMap(l => l.moves.filter(m => m.mine && !m.note).map(m => l.key + ' ' + m.san));
+  ok('aperturas: repertorio legal y todo explicado', lines.length >= 20 && OPENINGS.length === 4 && !empty.length, `${lines.length} líneas; sin explicar: ${empty}`);
+  const f = after('e4 e5 Nf3 Nc6'), st = new Set(['italiana']);
+  ok('aperturas: avisa al salir del repertorio', deviation(book, st, f, 'f1b5')?.san === 'Bc4' && !deviation(book, st, f, 'f1c4') && !deviation(book, new Set(), f, 'f1b5') && !deviation(book, st, START, 'c2c4'));
 }
 // Estadísticas
 {

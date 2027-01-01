@@ -24,6 +24,7 @@
     <div><h2 id="coach-title"></h2><p id="coach-text"></p><p id="coach-more"></p></div>
     <div id="choices"></div>
   </section>
+  <div id="opening"></div>
   <div id="moves"></div>
   <section id="summary" hidden></section>
   <nav id="nav-review" hidden>
@@ -68,7 +69,7 @@
     </select></label>
     <label class="check"><input type="checkbox" id="set-threats"> Avisarme de amenazas antes de mover</label>
     <label class="check"><input type="checkbox" id="set-eval"> Mostrar barra de ventaja</label>
-    <p class="fine">Motor: Stockfish 19 (GPLv3). Piezas: Colin M.L. Burnett. Puzzles: Lichess (CC0).</p>
+    <p class="fine">Motor: Stockfish 19 (GPLv3). Piezas: Colin M.L. Burnett. Puzzles y nombres de aperturas: Lichess (CC0).</p>
     <div class="row"><button class="main">Listo</button></div>
   </form>
 </dialog>
@@ -99,7 +100,17 @@
     <div><button type="button" id="btn-puzzles" class="main wide">Puzzles a tu medida</button>
       <p id="puzzle-info" class="fine"></p></div>
     <label>O elige un tema<select id="puzzle-cat"></select></label>
+    <div><button type="button" id="btn-openings" class="main wide">Aperturas</button>
+      <p id="openings-info" class="fine"></p></div>
     <button type="button" id="btn-progress" class="wide alt">Ver mi progreso</button>
+    <div class="row"><button class="plain">Cerrar</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlg-openings">
+  <form method="dialog">
+    <h2>Aperturas</h2>
+    <div id="openings"></div>
     <div class="row"><button class="plain">Cerrar</button></div>
   </form>
 </dialog>
