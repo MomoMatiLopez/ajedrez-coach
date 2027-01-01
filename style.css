@@ -68,8 +68,11 @@ button.plain { background:none; color:var(--dim); }
 #line { position:relative; touch-action:pan-y; } #line svg { display:block; width:100%; height:120px; overflow:visible; }
 #line output { display:block; min-height:20px; font-size:13px; color:var(--dim); }
 #progress table { width:100%; font-size:13px; border-collapse:collapse; } #progress td, #progress th { text-align:left; padding:3px 0; font-weight:400; }
-#games { display:grid; gap:8px; max-height:40dvh; overflow-y:auto; } #games button { text-align:left; background:#414753; }
-#games small { display:block; color:var(--dim); } textarea { width:100%; margin-top:6px; font:14px ui-monospace,monospace; color:inherit; background:#22252b; border:1px solid #555c68; border-radius:8px; padding:8px; }
+#games { display:grid; grid-auto-rows:max-content; gap:8px; max-height:40dvh; overflow-y:auto; } #games button { text-align:left; background:#414753; }
+#import .main { margin-top:12px; }
+#games small { display:block; color:var(--dim); } #imp-user { display:block; width:100%; margin-top:6px; min-height:44px; font:inherit; color:inherit; background:#22252b; border:1px solid #555c68; border-radius:8px; padding:8px 10px; } #batch:empty, #imp-msg:empty { display:none; }
+#import[open] { display:block; } #import label { display:block; margin-bottom:10px; }
+textarea { width:100%; margin-top:6px; font:14px ui-monospace,monospace; color:inherit; background:#22252b; border:1px solid #555c68; border-radius:8px; padding:8px; }
 details summary { min-height:44px; display:flex; align-items:center; cursor:pointer; color:var(--accent); } details[open] { display:grid; gap:12px; }
 #practice-bar { margin-top:auto; padding:0 12px; } #practice-bar button { width:100%; } #practice-bar:not([hidden]) + nav { margin-top:0; }
 nav { position:sticky; bottom:0; background:var(--bg); padding-block:6px !important; display:grid; grid-template-columns:repeat(3,1fr); gap:8px; padding:0 12px; margin-top:auto; }

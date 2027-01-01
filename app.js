@@ -4,6 +4,7 @@ import { deviation, family, nameOf, parseNames } from './openings.js';
 import { OPENINGS, buildRepertoire } from './repertoire.js';
 import { ANSWER, CATS, REMEDY, newState, parseCounter, parsePuzzles, threatText, pickPuzzle, score, weights } from './training.js';
 import { CAUSES, PHASES, phaseOf, progress, summarize } from './stats.js';
+import { ImportError, SITES, fetchGames, mergeGames, trimGames } from './import.js';
 import { addCard, dueCards, grade, isLearned, whenText, worth } from './practice.js';
 import { analyzeGame, buildReview, gameFromPgn, isBad, positions } from './review.js';
 import { CLASSES, LEVELS, hint, parseUci, pickMove, review, sanEs, threat, uci, winPct } from './coach.js';
@@ -192,8 +193,7 @@ async function showHint() {
 // ---------- Historial y revisión ----------
 const loadGames = () => load('games').list ?? [];
 function saveRecord(rec) {
-  const list = [rec, ...loadGames().filter(g => g.id !== rec.id)].sort((a, b) => b.id - a.id).slice(0, 30);
-  store('games', { list });
+  store('games', { list: trimGames([rec, ...loadGames().filter(g => g.id !== rec.id)]) });
 }
 function archive(result) {
   const moves = ch.history({ verbose: true }).map(uci), old = loadGames().find(g => g.id === gameId);
@@ -227,6 +227,67 @@ const isImported = g => g.title === 'Partida importada';
 const reviewErrors = () => rv.data.plies.filter(p => p.mine && worth(p.cls, p.cpBefore));
 function cardsFromReview() {
   saveCards(reviewErrors().reduce((cards, p) => addCard(cards, p), loadCards()));
+}
+
+// ---------- Partidas de otros sitios ----------
+// Se analizan de a una en segundo plano, con un motor aparte, mientras usas la app.
+const LIGHT = { depth: 12, movetime: 300 }, PER_GAME = 4;
+let batch = null;        // { done, total }
+const pending = () => loadGames().filter(g => g.src && !g.stats);
+
+async function importGames() {
+  const site = $('imp-site').value, user = $('imp-user').value.trim(), max = +$('imp-max').value, msg = t => { $('imp-msg').textContent = t; };
+  $('btn-import').disabled = true;
+  msg(`Buscando en ${SITES[site]}…`);
+  try {
+    const found = await fetchGames(site, user, max), fresh = mergeGames(loadGames(), found);
+    store('account', { site, user, max });
+    store('games', { list: trimGames([...loadGames(), ...fresh]) });
+    msg(!found.length ? 'No encontré partidas recientes que sirvan.' : !fresh.length ? 'Ya tenías todas esas partidas.'
+      : `${fresh.length} ${fresh.length === 1 ? 'partida nueva' : 'partidas nuevas'}. Puedes cerrar esta ventana: las analizo mientras usas la app.`);
+    listGames();
+    runBatch();
+  } catch (e) {
+    msg(e instanceof ImportError ? e.message : 'Algo salió mal al leer las partidas. Prueba de nuevo.');
+  }
+  $('btn-import').disabled = false;
+}
+
+async function runBatch() {
+  if (batch || !pending().length) return;
+  batch = { done: 0, total: pending().length };
+  const worker = new Engine();
+  showBatch();
+  try {
+    await worker.ready;
+    for (let g; (g = pending()[0]);) {
+      batch.total = batch.done + pending().length;
+      showBatch();
+      await analyzeGame(worker, g, undefined, LIGHT);
+      // Si la borró el límite o ya la revisaste a mano, no la pisa.
+      if (pending().some(x => x.id === g.id)) learnFrom(g);
+      batch.done++;
+    }
+  } catch (e) { console.warn('Análisis detenido', e); }
+  worker.worker.terminate();
+  batch = null;
+  showBatch();
+  if ($('dlg-games').open) listGames();
+  render();
+}
+
+// Estadísticas, apertura y los peores errores de una partida importada.
+function learnFrom(g) {
+  const d = buildReview(g);
+  g.stats = summarize(d.items);
+  g.opening = openingOf(d.moves);
+  saveRecord(g);
+  const worst = d.plies.filter(p => p.mine && worth(p.cls, p.cpBefore)).sort((a, b) => b.loss - a.loss).slice(0, PER_GAME);
+  saveCards(worst.reduce((cards, p) => addCard(cards, p), loadCards()));
+}
+
+function showBatch() {
+  $('batch').textContent = batch ? `Analizando partida ${Math.min(batch.done + 1, batch.total)} de ${batch.total}…` : '';
 }
 
 // ---------- Práctica ----------
@@ -808,17 +869,25 @@ function renderReview() {
   }
 }
 
-function openGames() {
+function listGames() {
   const list = loadGames();
   $('games').replaceChildren(...list.map(g => {
     const b = document.createElement('button'), s = document.createElement('small');
     b.type = 'button';
-    s.textContent = `${new Date(g.id).toLocaleDateString('es', { day: 'numeric', month: 'short' })}, ${Math.ceil(g.moves.length / 2)} jugadas`;
+    s.textContent = `${new Date(g.id).toLocaleDateString('es', { day: 'numeric', month: 'short' })}, ${Math.ceil(g.moves.length / 2)} jugadas${g.src ? `, ${SITES[g.src.startsWith('cc') ? 'chesscom' : 'lichess']}` : ''}${g.stats?.acc != null ? `, precisión ${g.stats.acc}%` : g.src ? ', por analizar' : ''}`;
     b.append(g.title, s);
     b.onclick = () => { $('dlg-games').close(); openReview(g); };
     return b;
   }));
   if (!list.length) $('games').textContent = 'Aquí aparecerán tus partidas cuando termines una.';
+}
+
+function openGames() {
+  listGames();
+  showBatch();
+  const a = load('account');
+  if (a.user) { $('imp-site').value = a.site; $('imp-user').value = a.user; $('imp-max').value = a.max; }
+  $('imp-msg').textContent = '';
   $('pgn-error').textContent = '';
   $('dlg-games').showModal();
 }
@@ -1095,6 +1164,8 @@ $('btn-undo').onclick = undo;
 $('btn-hint').onclick = showHint;
 $('btn-games').onclick = openGames;
 $('btn-pgn').onclick = reviewPgn;
+$('btn-import').onclick = importGames;
+$('imp-user').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); importGames(); } });
 $('btn-exit').onclick = exitReview;
 $('btn-practice').onclick = () => (dueCards(loadCards()).length ? openPractice() : openPuzzles());
 $('btn-practice2').onclick = () => { $('dlg-train').close(); openPractice(); };
@@ -1145,6 +1216,7 @@ engine.ready.then(() => {
   } catch { return newGame(); }
   say('info', 'Seguimos', 'Retomamos la partida donde la dejaste.');
   nextTurn();
+  runBatch();
 }).catch(e => say('awful', 'No pude cargar el motor', 'Cierra la app y vuelve a abrirla con conexión a internet.', e.message, '!'));
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { /* sin modo sin conexión */ });

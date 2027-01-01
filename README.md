@@ -9,6 +9,7 @@ No tiene servidor: son archivos estáticos y funciona sin conexión después de 
 - `training.js`, `stats.js`: puzzles según tus errores y estadísticas.
 - `repertoire.js`, `openings.js`: líneas comentadas del entrenador y reconocimiento de aperturas.
 - `data/openings.txt`: nombres en español, desde lichess-org/chess-openings (CC0), con `tools/openings.py`.
+- `import.js`: trae partidas públicas de chess.com y Lichess, directo desde el navegador.
 - `data/counter.txt`: posiciones del modo contraataque. Se eligen con `tools/counter.py` y se filtran con Stockfish en `tools/counter.html`.
 - `data/puzzles.txt`: selección de la base de Lichess (CC0), generada con `tools/puzzles.py`.
 - `calibrar.js`: mide el Elo de los niveles; la app no lo usa.

@@ -52,7 +52,8 @@ export function classify({ cpBefore, cpAfter, isBest, legalCount }) {
 
 // Ganancia de material de quien mueve si empieza los cambios en `sq`.
 export function see(ch, sq) {
-  const caps = ch.moves({ verbose: true }).filter(m => m.to === sq && m.captured);
+  // Solo genera las jugadas de las piezas que atacan la casilla: generarlas todas es muy lento.
+  const caps = ch.attackers(sq, ch.turn()).flatMap(from => ch.moves({ square: from, verbose: true })).filter(m => m.to === sq && m.captured);
   if (!caps.length) return 0;
   caps.sort((a, b) => VALUE[a.piece] - VALUE[b.piece]);
   const m = caps[0];
@@ -98,10 +99,9 @@ export function pvGain(fen, pv, maxPlies = 6) {
   const sans = [];
   let lastCapture = 0;
   for (let i = 0; i < pv.length && i < maxPlies + 4; i++) {
-    const next = ch.moves({ verbose: true }).find(m => uci(m) === pv[i]);
-    if (!next) break;
-    if (i >= maxPlies && !next.captured) break;
-    ch.move(next);
+    let next;
+    try { next = ch.move(parseUci(pv[i])); } catch { break; }
+    if (i >= maxPlies && !next.captured) { ch.undo(); break; }
     sans.push(next.san);
     if (next.captured) lastCapture = i;
   }

@@ -77,7 +77,17 @@
 <dialog id="dlg-games">
   <form method="dialog">
     <h2>Partidas</h2>
+    <p id="batch" class="fine" role="status"></p>
     <div id="games"></div>
+    <details id="import">
+      <summary>Traer mis partidas de chess.com o Lichess</summary>
+      <label>Sitio<select id="imp-site"><option value="chesscom">chess.com</option><option value="lichess">Lichess</option></select></label>
+      <label>Tu nombre de usuario<input id="imp-user" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="31"></label>
+      <label>Cuántas<select id="imp-max"><option value="10">Las últimas 10</option><option value="20">Las últimas 20</option><option value="40">Las últimas 40</option></select></label>
+      <p class="fine">No hace falta contraseña: son partidas públicas. No incluye bullet ni variantes.</p>
+      <p id="imp-msg" class="fine" role="status"></p>
+      <button type="button" id="btn-import" class="main">Traer partidas</button>
+    </details>
     <details>
       <summary>Revisar una partida de otro sitio</summary>
       <label>Pega aquí el PGN<textarea id="pgn" rows="5" spellcheck="false"></textarea></label>

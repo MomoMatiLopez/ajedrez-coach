@@ -5,6 +5,7 @@ import { Chess } from './vendor/chess.js';
 import { Engine } from './engine.js';
 import { analyzeGame, buildReview, gameFromPgn } from './review.js';
 import { INTERVALS, addCard, dayStart, dueCards, grade, isLearned, whenText, worth } from './practice.js';
+import { fetchGames, fromChesscom, fromLichess, mergeGames, trimGames } from './import.js';
 import { deviation, nameOf, parseNames } from './openings.js';
 import { OPENINGS, buildRepertoire } from './repertoire.js';
 import { ANSWER, CATS, newState, parseCounter, threatText, parsePuzzles, pickPuzzle, score, weights } from './training.js';
@@ -125,6 +126,22 @@ ok('revisor: se puede cancelar', (await run) === false);
   ok('puzzles: no se repiten', pickPuzzle(ps, seen, w, 'pin', rnd) === null);
   const up = score(st, { id: 'a', rating: 900, cats: ['pin'] }, true), dn = score(up, { id: 'b', rating: 900, cats: ['pin'] }, false);
   ok('puzzles: el nivel sube y baja', up.rating === 930 && dn.rating < 930 && dn.cats.pin.join() === '2,1' && dn.seen.join() === 'a,b', `${up.rating}, ${dn.rating}`);
+}
+// Importar
+{
+  const pgn = '[White "Ana"]\n[Black "Beto"]\n[Result "0-1"]\n\n1. e4 {[%clk 0:09:58]} 1... e5 {[%clk 0:09:57]} 2. Nf3 {[%clk 0:09:50]} 2... Nc6 3. Bc4 Nd4 4. Nxe5 Qg5 5. Nxf7 Qxg2 6. Rf1 Qxe4+ 7. Be2 Nf3# 0-1';
+  const cc = { rules: 'chess', uuid: 'u1', end_time: 1700000000, pgn, white: { username: 'Ana', rating: 900, result: 'checkmated' }, black: { username: 'Beto', rating: 950, result: 'win' } };
+  const a = fromChesscom(cc, 'ana'), b = fromChesscom(cc, 'BETO');
+  ok('importar: chess.com', a.me === 'w' && a.title === 'Perdiste contra Beto (950)' && b.me === 'b' && b.result === 'Ganaste' && a.moves.length === 14 && !fromChesscom({ ...cc, rules: 'chess960' }, 'ana') && !fromChesscom(cc, 'otro'), a.title);
+  const li = { id: 'x1', variant: 'standard', createdAt: 1, lastMoveAt: 5, moves: 'e4 e5 Nf3 Nc6 Bc4 Nd4 Nxe5 Qg5 Nxf7 Qxg2', players: { white: { user: { name: 'Ana' } }, black: { user: { name: '<b>Beto' }, rating: 800 } } };
+  const c = fromLichess(li, 'ana');
+  ok('importar: Lichess', c.result === 'Tablas' && c.title === 'Tablas contra bBeto (800)' && c.moves[6] === 'f3e5' && !fromLichess({ ...li, variant: 'atomic' }, 'ana') && !fromLichess({ ...li, moves: 'e4 e5' }, 'ana'), c.title);
+  const list = [{ id: 5, moves: [] }], m = mergeGames(list, [c, { ...c }, { ...a }]);
+  ok('importar: sin repetir ni pisar', m.length === 2 && m[0].id === 6 && !mergeGames([...list, ...m], [{ ...c }]).length);
+  const t = trimGames([...Array.from({ length: 40 }, (_, i) => ({ id: i, evals: [] })), ...Array.from({ length: 80 }, (_, i) => ({ id: 1000 + i, src: 's' + i, evals: [] }))]);
+  ok('importar: límite de guardado', t.length === 90 && t.filter(g => g.evals).length === 25 && t[0].id === 1079);
+  let err = ''; try { await fetchGames('lichess', 'https://x/y', 5); } catch (e) { err = e.message; }
+  ok('importar: usuario mal escrito', /solo tu nombre/.test(err));
 }
 // Contraataque
 {
