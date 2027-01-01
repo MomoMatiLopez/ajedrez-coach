@@ -14,7 +14,7 @@
 <main>
   <header>
     <div><strong id="rival">Rival</strong><span id="status" role="status"></span></div>
-    <div class="tools"><button id="btn-games" class="plain">Partidas</button><button id="btn-settings" class="plain">Ajustes</button><button id="btn-exit" class="plain" hidden>Salir</button></div>
+    <div class="tools"><button id="btn-train" class="plain">Entrenar</button><button id="btn-games" class="plain">Partidas</button><button id="btn-settings" class="plain" aria-label="Ajustes">⚙</button><button id="btn-exit" class="plain" hidden>Salir</button></div>
   </header>
   <div id="evalbar" aria-hidden="true"><i></i></div>
   <div id="board" aria-label="Tablero de ajedrez"></div>
@@ -68,7 +68,7 @@
     </select></label>
     <label class="check"><input type="checkbox" id="set-threats"> Avisarme de amenazas antes de mover</label>
     <label class="check"><input type="checkbox" id="set-eval"> Mostrar barra de ventaja</label>
-    <p class="fine">Motor: Stockfish 19 (GPLv3). Piezas: Colin M.L. Burnett.</p>
+    <p class="fine">Motor: Stockfish 19 (GPLv3). Piezas: Colin M.L. Burnett. Puzzles: Lichess (CC0).</p>
     <div class="row"><button class="main">Listo</button></div>
   </form>
 </dialog>
@@ -76,8 +76,6 @@
 <dialog id="dlg-games">
   <form method="dialog">
     <h2>Partidas</h2>
-    <button type="button" id="btn-practice2" class="main">Practicar mis errores</button>
-    <p id="practice-info" class="fine"></p>
     <div id="games"></div>
     <details>
       <summary>Revisar una partida de otro sitio</summary>
@@ -89,6 +87,27 @@
       <p id="pgn-error" class="fine" role="alert"></p>
       <button type="button" id="btn-pgn" class="main">Revisar</button>
     </details>
+    <div class="row"><button class="plain">Cerrar</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlg-train">
+  <form method="dialog">
+    <h2>Entrenar</h2>
+    <div><button type="button" id="btn-practice2" class="main wide">Practicar mis errores</button>
+      <p id="practice-info" class="fine"></p></div>
+    <div><button type="button" id="btn-puzzles" class="main wide">Puzzles a tu medida</button>
+      <p id="puzzle-info" class="fine"></p></div>
+    <label>O elige un tema<select id="puzzle-cat"></select></label>
+    <button type="button" id="btn-progress" class="wide alt">Ver mi progreso</button>
+    <div class="row"><button class="plain">Cerrar</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlg-progress">
+  <form method="dialog">
+    <h2>Mi progreso</h2>
+    <div id="progress"></div>
     <div class="row"><button class="plain">Cerrar</button></div>
   </form>
 </dialog>

@@ -1,5 +1,7 @@
 import { Chess } from './vendor/chess.js';
 import { Engine } from './engine.js';
+import { CATS, REMEDY, newState, parsePuzzles, pickPuzzle, score, weights } from './training.js';
+import { CAUSES, PHASES, phaseOf, progress, summarize } from './stats.js';
 import { addCard, dueCards, grade, isLearned, whenText, worth } from './practice.js';
 import { analyzeGame, buildReview, gameFromPgn, isBad } from './review.js';
 import { CLASSES, LEVELS, hint, parseUci, pickMove, review, sanEs, threat, uci, winPct } from './coach.js';
@@ -19,21 +21,22 @@ let reviews = {};        // número de jugada (ply) -> clase
 let before = null;       // promesa con el análisis del turno del usuario
 let gen = 0;             // cambia cuando una espera queda obsoleta
 let phase = 'idle';      // player | review | paused | bot | over
+let info = {};           // número de jugada -> {p, l, c, t} para las estadísticas
 let gameId = Date.now(), tries = [];   // tries: errores que reintentaste
 let rv = null;           // revisión abierta: {game, data, ply}
-let pr = null;           // práctica abierta: {queue, i, ch, card, state, clean, step, right, before}
+let pr = null;           // entrenamiento abierto. kind: 'cards' (tus errores) o 'puzzle'
 let playing = null;      // recorrido automático de la revisión: {target, timer}
 let selected = null, marks = [], arrows = [], hintStep = 0;
 
 function load(key) { try { return JSON.parse(localStorage.getItem('coach.' + key)) ?? {}; } catch { return {}; } }
 function store(key, v) { try { localStorage.setItem('coach.' + key, JSON.stringify(v)); } catch { /* sin espacio o modo privado */ } }
-const saveGame = () => store('game', { moves: ch.history({ verbose: true }).map(uci), me, level: settings.level, v: LEVELS_V, reviews, id: gameId, tries });
+const saveGame = () => store('game', { moves: ch.history({ verbose: true }).map(uci), me, level: settings.level, v: LEVELS_V, reviews, info, id: gameId, tries });
 
 // ---------- Partida ----------
 function newGame() {
   if (!ch.isGameOver() && ch.history().length >= 10) archive('Sin terminar');
   reset();
-  gameId = Date.now(); tries = [];
+  gameId = Date.now(); tries = []; info = {};
   ch = new Chess();
   me = settings.color === 'r' ? (Math.random() < 0.5 ? 'w' : 'b') : settings.color;
   reviews = {};
@@ -83,6 +86,7 @@ async function playerMove(u, dragged) {
 
   const r = review({ fen, u, before: a, after: b });
   reviews[ch.history().length] = r.cls;
+  info[ch.history().length] = { p: phaseOf(fen), l: Math.round(Math.max(0, winPct(a.lines[0].cp) - winPct(r.cpAfter)) * 10) / 10, c: r.cls, t: r.theme };
   if (worth(r.cls, a.lines[0].cp)) saveCards(addCard(loadCards(), { fen, san: r.san, cls: r.cls }, { again: true }));
   setEval(r.cpAfter);
   const c = CLASSES[r.cls];
@@ -133,10 +137,11 @@ function undoPlies(n) {
   const undone = [];
   while (n-- > 0 && ch.history().length) {
     const len = ch.history().length, cls = reviews[len];
-    delete reviews[len];
+    const theme = info[len]?.t;
+    delete reviews[len]; delete info[len];
     const m = ch.undo();
     undone.push(m);
-    if (isBad(cls)) tries.push({ fen: ch.fen(), san: sanEs(m.san), cls });
+    if (isBad(cls)) tries.push({ fen: ch.fen(), san: sanEs(m.san), cls, theme });
   }
   choices();
   nextTurn({ quiet: true });
@@ -189,7 +194,8 @@ function saveRecord(rec) {
 function archive(result) {
   const moves = ch.history({ verbose: true }).map(uci), old = loadGames().find(g => g.id === gameId);
   const same = old && old.moves.join() === moves.join();
-  saveRecord({ id: gameId, moves, me, tries, result, title: `${result} contra ${LEVELS[settings.level].name}`, evals: same ? old.evals : undefined });
+  const stats = summarize([...Object.values(info), ...tries.map(t => ({ p: phaseOf(t.fen), l: 0, c: t.cls, t: t.theme, x: true }))]);
+  saveRecord({ id: gameId, moves, me, tries, result, stats, title: `${result} contra ${LEVELS[settings.level].name}`, evals: same ? old.evals : undefined });
 }
 
 async function openReview(game) {
@@ -205,7 +211,7 @@ async function openReview(game) {
   if (game.id) saveRecord(game);
   if (!done || mine !== gen) return;
   rv.data = buildReview(game);
-  if (!isImported(game)) cardsFromReview();
+  if (!isImported(game)) { cardsFromReview(); countGame(); }
   goTo(0);
 }
 
@@ -217,6 +223,13 @@ function cardsFromReview() {
 }
 
 // ---------- Práctica ----------
+// Suma la partida revisada a tus estadísticas, si no estaba.
+function countGame() {
+  if (rv.game.stats?.n || !rv.game.id) return;
+  rv.game.stats = summarize(rv.data.items);
+  saveRecord(rv.game);
+}
+
 const loadCards = () => load('cards').list ?? [];
 const saveCards = list => store('cards', { list });
 
@@ -225,7 +238,7 @@ function openPractice() {
   if (!queue.length) return;
   reset();
   rv = null;
-  pr = { queue, i: -1, right: 0 };
+  pr = { kind: 'cards', queue, i: -1, right: 0 };
   nextCard();
 }
 
@@ -234,7 +247,7 @@ function nextCard() {
   pr.i++;
   const card = pr.card = pr.queue[pr.i];
   if (!card) return endPractice();
-  Object.assign(pr, { ch: new Chess(card.fen), state: 'ask', clean: true, step: 0 });
+  Object.assign(pr, { ch: new Chess(card.fen), view: card.fen.split(' ')[1], state: 'ask', clean: true, step: 0 });
   pr.before = engine.search(card.fen, ANALYSIS);
   askCard();
   render();
@@ -243,7 +256,8 @@ function nextCard() {
 function askCard() {
   const { card } = pr;
   say('info', pr.ch.turn() === 'w' ? 'Juegan blancas' : 'Juegan negras',
-    `En tu partida jugaste ${card.san} (${CLASSES[card.cls].label.toLowerCase()}). Encuentra algo mejor.`, '', '?');
+    card.puzzle ? `Este puzzle se te resistió${card.san ? ` (probaste ${card.san})` : ''}. Encuentra la mejor jugada.`
+      : `En tu partida jugaste ${card.san} (${CLASSES[card.cls].label.toLowerCase()}). Encuentra algo mejor.`, '', '?');
 }
 
 async function practiceMove(u, dragged) {
@@ -290,6 +304,7 @@ function finishCard(title, text, icon) {
 
 async function practiceHint(solve) {
   if (pr?.state !== 'ask') return;
+  if (pr.kind === 'puzzle') return puzzleHint(solve);
   const mine = gen, a = await pr.before;
   if (!a || mine !== gen || pr.state !== 'ask') return;
   pr.clean = false;
@@ -316,7 +331,206 @@ function endPractice() {
   render();
 }
 
+// ---------- Puzzles ----------
+let puzzles = null;
+async function loadPuzzles() {
+  if (puzzles) return puzzles;
+  const r = await fetch('data/puzzles.txt');
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return puzzles = parsePuzzles(await r.text());
+}
+const loadTactics = () => ({ ...newState(), ...load('tactics') });
+const later = (ms, fn) => { const mine = gen; setTimeout(() => { if (mine === gen) fn(); }, ms); };
+
+async function openPuzzles(only = null) {
+  reset();
+  rv = null;
+  pr = { kind: 'puzzle', only, ch: new Chess(), view: 'w', state: 'check' };
+  say('info', 'Puzzles', 'Cargando…');
+  render();
+  const mine = gen;
+  try { await loadPuzzles(); } catch {
+    if (mine === gen) say('awful', 'No pude cargar los puzzles', 'Conéctate a internet y vuelve a intentar.', '', '!');
+    return;
+  }
+  if (mine === gen) nextPuzzle();
+}
+
+function nextPuzzle() {
+  reset();
+  const st = loadTactics(), p = pickPuzzle(puzzles, st, weights(progress(myGames()).themes, st), pr.only);
+  if (!p) { pr.state = 'check'; say('great', '¡Los hiciste todos!', 'No quedan puzzles nuevos de este tema.', '', '★'); return render(); }
+  const ch = new Chess(p.fen);
+  Object.assign(pr, { p, ch, view: ch.turn() === 'w' ? 'b' : 'w', i: 0, state: 'check', clean: true, scored: false, step: 0, wrong: null, start: null });
+  askPuzzle();
+  render();
+  // La primera jugada es del rival.
+  later(500, () => { puzzleStep(); pr.start = pr.ch.fen(); pr.state = 'ask'; render(); });
+}
+
+function puzzleStep() {
+  const m = pr.ch.move(parseUci(pr.p.moves[pr.i++]));
+  selected = null; marks = []; arrows = [];
+  render();
+  slide([m]);
+}
+
+function askPuzzle() {
+  say('info', pr.view === 'w' ? 'Juegan blancas' : 'Juegan negras', pr.i > 1 ? 'Bien. ¿Y ahora?' : 'Encuentra la mejor jugada.',
+    pr.only ? `Tema: ${CATS[pr.only][0].toLowerCase()}.` : '', '?');
+}
+
+// Cuenta el resultado una sola vez, al primer fallo o ayuda, o al resolverlo.
+function scorePuzzle(ok) {
+  if (pr.scored) return;
+  pr.scored = true;
+  const st = loadTactics(), next = score(st, pr.p, ok);
+  pr.delta = next.rating - st.rating;
+  store('tactics', next);
+}
+
+async function puzzleMove(u, dragged) {
+  const mine = gen, fen = pr.ch.fen(), moved = pr.ch.move(parseUci(u));
+  selected = null; marks = []; arrows = [];
+  pr.state = 'check';
+  render();
+  slide([moved], { dragged });
+  if (u === pr.p.moves[pr.i] || pr.ch.isCheckmate()) {
+    pr.i++;
+    if (pr.i >= pr.p.moves.length || pr.ch.isCheckmate()) return finishPuzzle();
+    return later(450, () => { puzzleStep(); pr.state = 'ask'; askPuzzle(); render(); });
+  }
+  pr.clean = false;
+  pr.wrong ??= pr.start === fen ? sanEs(moved.san) : null;
+  scorePuzzle(false);
+  say('bad', `${sanEs(moved.san)}: no es esa`, 'Mirando por qué…', '', '✗');
+  const a = await engine.search(fen, ANALYSIS);
+  const ended = pr.ch.isGameOver(), b = a && !ended ? await engine.search(pr.ch.fen(), ANALYSIS) : null;
+  if (mine !== gen || !a || (!b && !ended)) return;
+  const r = review({ fen, u, before: a, after: b });
+  const plain = !isBad(r.cls) || ['missed', 'other'].includes(r.theme);
+  arrows = plain ? [] : r.arrows;
+  pr.state = 'wrong';
+  say('bad', `${r.san}: no es esa`, plain ? 'No pierde de inmediato, pero hay algo más fuerte.' : r.text, '', '✗');
+  choices([['Intentar otra vez', () => {
+    const back = pr.ch.undo();
+    arrows = [];
+    pr.state = 'ask';
+    askPuzzle();
+    render();
+    slide([back], { back: true });
+  }, 'main']]);
+  render();
+}
+
+function puzzleHint(solve) {
+  pr.clean = false;
+  scorePuzzle(false);
+  pr.step++;
+  if (!solve && pr.step === 1) {
+    marks = [pr.p.moves[pr.i].slice(0, 2)];
+    const piece = PIECE[pr.ch.get(marks[0]).type];
+    say('info', 'Pista', `Mueve ${piece === 'dama' || piece === 'torre' ? 'la' : 'el'} ${piece} de ${marks[0]}.`, 'Toca Pista otra vez para ver la solución.', '?');
+    return render();
+  }
+  pr.state = 'check';
+  const step = () => { puzzleStep(); if (pr.i < pr.p.moves.length) later(650, step); else finishPuzzle(); };
+  step();
+}
+
+function finishPuzzle() {
+  scorePuzzle(pr.clean);
+  // Los que no salieron a la primera vuelven en la práctica.
+  if (!pr.clean) saveCards(addCard(loadCards(), { fen: pr.start, san: pr.wrong, cls: 'blunder', puzzle: true }));
+  const [name, idea] = CATS[pr.p.cat], st = loadTactics();
+  pr.state = 'done';
+  say(pr.clean ? 'great' : 'info', pr.clean ? '¡Resuelto!' : 'Así era', `${name}. ${idea}`,
+    `Tu nivel de puzzles: ${st.rating} (${pr.delta >= 0 ? '+' : '−'}${Math.abs(pr.delta)}).${pr.clean ? '' : ' Volverá en la práctica.'}`, pr.clean ? '★' : '→');
+  render();
+}
+
+// ---------- Entrenar y progreso ----------
+// Las partidas importadas cuentan solo si las sumaste a tu práctica.
+const myGames = () => loadGames().filter(g => g.stats);
+
+function openTrain() {
+  const cards = loadCards(), due = dueCards(cards).length, learned = cards.filter(isLearned).length;
+  $('btn-practice2').disabled = !due;
+  $('btn-practice2').textContent = due ? `Practicar mis errores (${due})` : 'Practicar mis errores';
+  $('practice-info').textContent = !cards.length ? 'Tus errores se guardan aquí solos mientras juegas.'
+    : `${due ? '' : 'Nada pendiente por hoy. '}En repaso: ${cards.length - learned}. Aprendidos: ${learned}.`;
+  const st = loadTactics(), top = progress(myGames()).themes.find(([t]) => REMEDY[t]);
+  $('puzzle-info').textContent = (st.n ? `Tu nivel: ${st.rating}. Resueltos: ${st.ok} de ${st.n}. ` : '')
+    + (top ? `Más sobre: ${CAUSES[top[0]].toLowerCase()}.` : 'Se adaptan a tus errores a medida que juegas.');
+  $('puzzle-cat').value = '';
+  $('dlg-train').showModal();
+}
+
+const DAY = { day: 'numeric', month: 'short' };
+function openProgress() {
+  const g = progress(myGames()), st = loadTactics(), cards = loadCards(), learned = cards.filter(isLearned).length;
+  const num = n => n.toLocaleString('es', { maximumFractionDigits: 1 });
+  const tile = (label, value, note) => `<div><span>${label}</span><b>${value}</b><small>${note}</small></div>`;
+  const bar = (label, value, pct, extra = '') => `<div class="bar"><span>${label}</span><span>${value}</span><i style="width:${pct}%"></i>${extra}</div>`;
+  const parts = [];
+  if (g.games) {
+    parts.push(`<div class="tiles">
+      ${tile('Precisión', g.acc + '%', g.accBefore === null ? `últimas ${Math.min(5, g.games)} partidas` : `antes ${g.accBefore}%`)}
+      ${tile('Errores por partida', num(g.errors), g.errorsBefore === null ? 'incluye los que reintentaste' : `antes ${num(g.errorsBefore)}`)}</div>`);
+    if (g.games > 1) parts.push(`<div><h3>Precisión por partida</h3>${lineChart(g.series)}</div>`);
+    parts.push(`<div><h3>Precisión por fase</h3><div class="bars">${Object.entries(PHASES).filter(([k]) => g.phases[k] !== undefined)
+      .map(([k, name]) => bar(name, g.phases[k] + '%', g.phases[k])).join('')}</div></div>`);
+    if (g.themes.length) parts.push(`<div><h3>Qué te cuesta más</h3><div class="bars">${g.themes.slice(0, 5).map(([t, n]) =>
+      bar(CAUSES[t], n, n / g.themes[0][1] * 100, REMEDY[t] ? `<button type="button" data-cat="${REMEDY[t][0]}">Entrenar: ${CATS[REMEDY[t][0]][0].toLowerCase()}</button>` : '')).join('')}</div></div>`);
+  } else parts.push('<p>Termina una partida de al menos 5 jugadas y aquí verás tu precisión y qué errores repites.</p>');
+  const cats = Object.entries(st.cats).filter(([c, [n]]) => CATS[c] && n >= 3).sort((a, b) => a[1][1] / a[1][0] - b[1][1] / b[1][0]);
+  parts.push(`<div><h3>Entrenamiento</h3><div class="tiles">
+    ${tile('Nivel de puzzles', st.n ? st.rating : '–', st.n ? `${st.ok} de ${st.n} a la primera` : 'todavía sin puzzles')}
+    ${tile('Errores aprendidos', learned, `${cards.length - learned} en repaso`)}</div></div>`);
+  if (cats.length) parts.push(`<div><h3>Aciertos por tema</h3><div class="bars">${cats.map(([c, [n, ok]]) =>
+    bar(CATS[c][0], `${ok} de ${n}`, ok / n * 100)).join('')}</div></div>`);
+  $('progress').innerHTML = parts.join('');
+  $('dlg-progress').showModal();
+  bindLine(g.series);
+}
+
+// Una sola serie: línea con etiqueta al final; al tocar muestra cada partida.
+function lineChart(s) {
+  const lo = Math.max(0, Math.floor((Math.min(...s.map(p => p.acc)) - 5) / 10) * 10), W = 300, H = 120;
+  const x = i => 26 + i / (s.length - 1) * (W - 62), y = v => 8 + (100 - v) / (100 - lo) * (H - 18);
+  const grid = [lo, (lo + 100) / 2, 100].map(v => `<line x1="26" x2="${W - 36}" y1="${y(v)}" y2="${y(v)}" stroke="#454b57"/><text x="20" y="${y(v) + 4}" text-anchor="end">${v}</text>`);
+  const last = s.at(-1);
+  return `<div id="line"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Precisión de tus últimas ${s.length} partidas" font-size="11" fill="#a9b0bb">
+    ${grid.join('')}<polyline points="${s.map((p, i) => `${x(i)},${y(p.acc)}`).join(' ')}" fill="none" stroke="#7fb069" stroke-width="2" stroke-linejoin="round"/>
+    <circle class="dot" cx="${x(s.length - 1)}" cy="${y(last.acc)}" r="4.5" fill="#7fb069" stroke="#2e323a" stroke-width="2"/>
+    <text x="${W - 28}" y="${y(last.acc) + 4}" fill="#eceef1" font-weight="600">${last.acc}%</text></svg><output></output></div>
+    <details><summary>Ver como tabla</summary><table><tr><th>Partida</th><th>Precisión</th><th>Errores</th></tr>${s.slice().reverse().map(p =>
+      `<tr><td>${new Date(p.id).toLocaleDateString('es', DAY)}</td><td>${p.acc}%</td><td>${p.errors}</td></tr>`).join('')}</table></details>`;
+}
+function bindLine(s) {
+  const box = $('line');
+  if (!box) return;
+  const out = box.querySelector('output'), dot = box.querySelector('.dot'), pts = box.querySelector('polyline').points;
+  const pick = e => {
+    const b = box.querySelector('svg').getBoundingClientRect(), vx = (e.clientX - b.left) / b.width * 300;
+    const i = Math.max(0, Math.min(s.length - 1, Math.round((vx - 26) / 238 * (s.length - 1)))), p = s[i];
+    dot.setAttribute('cx', pts[i].x); dot.setAttribute('cy', pts[i].y);
+    out.textContent = `${new Date(p.id).toLocaleDateString('es', DAY)}: ${p.acc}%, ${p.errors} ${p.errors === 1 ? 'error' : 'errores'}. ${p.title}`;
+  };
+  out.textContent = 'Toca el gráfico para ver cada partida.';
+  box.addEventListener('pointermove', pick);
+  box.addEventListener('pointerdown', pick);
+}
+
 function renderPractice() {
+  if (pr.kind === 'puzzle') {
+    $('rival').textContent = 'Puzzles';
+    $('status').textContent = pr.only ? CATS[pr.only][0] : 'A tu medida';
+    $('btn-phint').disabled = $('btn-psolve').disabled = pr.state !== 'ask';
+    $('btn-pnext').disabled = pr.state !== 'done';
+    $('evalbar').hidden = true;
+    return;
+  }
   $('rival').textContent = 'Práctica';
   $('status').textContent = pr.state === 'end' ? '' : pr.state === 'check' ? 'Revisando…' : `${pr.i + 1} de ${pr.queue.length}`;
   $('btn-phint').disabled = $('btn-psolve').disabled = pr.state !== 'ask';
@@ -412,7 +626,7 @@ function renderReview() {
   if (fresh.length) {
     const b = document.createElement('button');
     b.textContent = `Agregar ${fresh.length} ${fresh.length === 1 ? 'error' : 'errores'} a mi práctica`;
-    b.onclick = () => { cardsFromReview(); b.textContent = 'Agregado a tu práctica'; b.disabled = true; };
+    b.onclick = () => { cardsFromReview(); countGame(); b.textContent = 'Agregado a tu práctica'; b.disabled = true; };
     $('summary').append(b);
   }
 }
@@ -428,11 +642,6 @@ function openGames() {
     return b;
   }));
   if (!list.length) $('games').textContent = 'Aquí aparecerán tus partidas cuando termines una.';
-  const cards = loadCards(), due = dueCards(cards).length, learned = cards.filter(isLearned).length;
-  $('btn-practice2').disabled = !due;
-  $('btn-practice2').textContent = due ? `Practicar mis errores (${due})` : 'Practicar mis errores';
-  $('practice-info').textContent = !cards.length ? 'Tus errores se guardan aquí solos mientras juegas.'
-    : `${due ? '' : 'Nada pendiente por hoy. '}En repaso: ${cards.length - learned}. Aprendidos: ${learned}.`;
   $('pgn-error').textContent = '';
   $('dlg-games').showModal();
 }
@@ -470,7 +679,7 @@ function choices(list = []) {
 function setEval(cp) { $('evalbar').firstElementChild.style.width = winPct(cp) + '%'; }
 
 // Color desde el que se ve el tablero y posición en la que se puede mover.
-const viewColor = () => (pr ? pr.card?.fen.split(' ')[1] ?? pr.ch.turn() : rv?.game.me ?? me);
+const viewColor = () => (pr ? pr.view : rv?.game.me ?? me);
 const live = () => (pr ? pr.ch : ch);
 const canMove = () => (pr ? pr.state === 'ask' : !rv && phase === 'player');
 
@@ -485,7 +694,7 @@ svg.setAttribute('viewBox', '0 0 8 8');
 $('board').append(...cells, svg);
 
 function render() {
-  for (const id of ['btn-games', 'btn-settings', 'nav-play']) $(id).hidden = !!(rv || pr);
+  for (const id of ['btn-train', 'btn-games', 'btn-settings', 'nav-play']) $(id).hidden = !!(rv || pr);
   $('btn-exit').hidden = !(rv || pr);
   $('nav-practice').hidden = !pr;
   $('practice-bar').hidden = true;
@@ -552,11 +761,11 @@ function render() {
   $('btn-hint').disabled = phase !== 'player';
   $('btn-undo').disabled = !['player', 'paused', 'over'].includes(phase) || hist.length < (ch.turn() !== me ? 1 : 2);
   $('evalbar').hidden = !settings.eval;
-  $('btn-games').disabled = !['player', 'over'].includes(phase);
+  $('btn-games').disabled = $('btn-train').disabled = !['player', 'over'].includes(phase);
   // Ofrece practicar solo entre partidas, para no distraer mientras juegas.
-  const due = (phase === 'player' && hist.length < 2) || phase === 'over' ? dueCards(loadCards()).length : 0;
-  $('practice-bar').hidden = !due;
-  $('btn-practice').textContent = `Practicar mis errores (${due})`;
+  const free = (phase === 'player' && hist.length < 2) || phase === 'over', due = free ? dueCards(loadCards()).length : 0;
+  $('practice-bar').hidden = !free;
+  $('btn-practice').textContent = due ? `Practicar mis errores (${due})` : 'Resolver puzzles';
 }
 
 // Desliza las piezas de las jugadas dadas; se llama después de render().
@@ -627,7 +836,7 @@ async function tryMove(from, to, dragged) {
     if (!p || mine !== gen || !canMove()) { selected = null; render(); return true; }
     u = from + to + p;
   }
-  (pr ? practiceMove : playerMove)(u, dragged);
+  (pr ? (pr.kind === 'puzzle' ? puzzleMove : practiceMove) : playerMove)(u, dragged);
   return true;
 }
 
@@ -708,11 +917,20 @@ $('btn-hint').onclick = showHint;
 $('btn-games').onclick = openGames;
 $('btn-pgn').onclick = reviewPgn;
 $('btn-exit').onclick = exitReview;
-$('btn-practice').onclick = openPractice;
-$('btn-practice2').onclick = () => { $('dlg-games').close(); openPractice(); };
+$('btn-practice').onclick = () => (dueCards(loadCards()).length ? openPractice() : openPuzzles());
+$('btn-practice2').onclick = () => { $('dlg-train').close(); openPractice(); };
+$('btn-train').onclick = openTrain;
+$('btn-puzzles').onclick = () => { $('dlg-train').close(); openPuzzles(); };
+$('puzzle-cat').innerHTML = '<option value="">Elegir…</option>' + Object.entries(CATS).map(([k, [name]]) => `<option value="${k}">${name}</option>`).join('');
+$('puzzle-cat').onchange = e => { if (e.target.value) { $('dlg-train').close(); openPuzzles(e.target.value); } };
+$('btn-progress').onclick = () => { $('dlg-train').close(); openProgress(); };
+$('progress').addEventListener('click', e => {
+  const cat = e.target.closest('[data-cat]')?.dataset.cat;
+  if (cat) { $('dlg-progress').close(); openPuzzles(cat); }
+});
 $('btn-phint').onclick = () => practiceHint(false);
 $('btn-psolve').onclick = () => practiceHint(true);
-$('btn-pnext').onclick = nextCard;
+$('btn-pnext').onclick = () => (pr.kind === 'puzzle' ? nextPuzzle : nextCard)();
 $('btn-prev').onclick = () => goTo(rv.ply - 1);
 $('btn-next').onclick = () => goTo(rv.ply + 1);
 $('btn-key').onclick = keyButton;
@@ -738,7 +956,7 @@ engine.ready.then(() => {
   if (!g.moves?.length) { newGame(); return openNew(); }
   try {
     for (const u of g.moves) ch.move(parseUci(u));
-    me = g.me; reviews = g.reviews ?? {}; settings.level = g.level; gameId = g.id ?? gameId; tries = g.tries ?? [];
+    me = g.me; reviews = g.reviews ?? {}; settings.level = g.level; gameId = g.id ?? gameId; tries = g.tries ?? []; info = g.info ?? {};
   } catch { return newGame(); }
   say('info', 'Seguimos', 'Retomamos la partida donde la dejaste.');
   nextTurn();

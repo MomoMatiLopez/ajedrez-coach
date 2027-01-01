@@ -6,6 +6,8 @@ No tiene servidor: son archivos estáticos y funciona sin conexión después de 
 - `coach.js`: clasificación, explicaciones, pistas y niveles del rival (`LEVELS`).
 - `review.js`: revisión de la partida completa (precisión, momentos clave, consejo).
 - `practice.js`: repasos espaciados de tus errores.
+- `training.js`, `stats.js`: puzzles según tus errores y estadísticas.
+- `data/puzzles.txt`: selección de la base de Lichess (CC0), generada con `tools/puzzles.py`.
 - `calibrar.js`: mide el Elo de los niveles; la app no lo usa.
 - `app.js`: pantalla y flujo de la partida. `engine.js`: comunicación con Stockfish.
 - `tests.html`: pruebas del coach; se abre en el navegador.

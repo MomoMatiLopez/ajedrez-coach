@@ -17,10 +17,10 @@ export function dayStart(now, plus = 0) {
 export const worth = (cls, cpBefore) => ['mistake', 'blunder'].includes(cls) && cpBefore > -600;
 
 // again: volviste a equivocarte en esa posición en una partida, así que empieza de nuevo.
-export function addCard(cards, { fen, san, cls }, { now = Date.now(), again = false } = {}) {
+export function addCard(cards, { fen, san, cls, puzzle }, { now = Date.now(), again = false } = {}) {
   const key = keyOf(fen), old = cards.find(c => c.key === key);
   if (old && !again) return cards;
-  const card = { key, fen, san, cls, box: 0, due: now, seen: old?.seen ?? 0, ok: old?.ok ?? 0 };
+  const card = { key, fen, san, cls, box: 0, due: now, seen: old?.seen ?? 0, ok: old?.ok ?? 0, ...(puzzle && { puzzle }) };
   const rest = cards.filter(c => c !== old);
   // Al llenarse, sale primero una ya aprendida; si no hay, la más antigua.
   if (rest.length >= MAX) rest.splice(Math.max(0, rest.findIndex(isLearned)), 1);

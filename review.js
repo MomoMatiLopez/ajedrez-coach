@@ -1,6 +1,7 @@
 // Revisión de una partida completa: analiza cada posición y resume errores y aciertos.
 // Una partida es { start, moves: [uci], me: 'w'|'b', tries: [{fen, san, cls}], evals }.
 import { Chess } from './vendor/chess.js';
+import { accuracy, phaseOf } from './stats.js';
 import { CLASSES, parseUci, review, sanEs, uci, winPct } from './coach.js';
 
 const BAD = ['inaccuracy', 'mistake', 'blunder'];
@@ -46,9 +47,6 @@ export async function analyzeGame(engine, game, onProgress = () => {}, limits = 
   onProgress(fens.length, fens.length);
   return true;
 }
-
-// Precisión por jugada (0-100), con la fórmula que publica Lichess.
-const accuracy = loss => Math.max(0, Math.min(100, 103.1668 * Math.exp(-0.04354 * Math.max(0, loss)) - 3.1669));
 
 export function buildReview(game) {
   const { fens, moves } = positions(game);
@@ -112,5 +110,9 @@ export function buildReview(game) {
   const tip = !top ? (errors ? `Tuviste ${errors} ${errors === 1 ? 'error' : 'errores'} sin una causa común. Míralos uno por uno.`
     : 'No tuviste errores importantes. ¡Muy buena partida!') : `Lo que más te costó: ${THEMES[top][0]} (${n} ${n === 1 ? 'vez' : 'veces'}). ${THEMES[top][1]}`;
   const key = mine.filter(p => ['mistake', 'blunder', 'great'].includes(p.cls) || p.punish || good.includes(p) || bad.includes(p)).map(p => p.ply);
-  return { fens, moves, plies, you: side(mine), rival: side(plies.filter(p => !p.mine)), good, bad, tip, key };
+  const items = [
+    ...mine.map(p => ({ p: phaseOf(p.fen), l: p.loss, c: p.cls, t: p.theme })),
+    ...(game.tries ?? []).map(t => ({ p: phaseOf(t.fen), l: 0, c: t.cls, t: t.theme, x: true })),
+  ];
+  return { fens, moves, plies, items, you: side(mine), rival: side(plies.filter(p => !p.mine)), good, bad, tip, key };
 }

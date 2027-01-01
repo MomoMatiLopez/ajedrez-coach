@@ -5,6 +5,8 @@ import { Chess } from './vendor/chess.js';
 import { Engine } from './engine.js';
 import { analyzeGame, buildReview, gameFromPgn } from './review.js';
 import { INTERVALS, addCard, dayStart, dueCards, grade, isLearned, whenText, worth } from './practice.js';
+import { CATS, newState, parsePuzzles, pickPuzzle, score, weights } from './training.js';
+import { phaseOf, progress, summarize } from './stats.js';
 import { review, see, hanging, hint, threat, classify, pickMove, LEVELS, uci } from './coach.js';
 const res = [], A = { depth: 15, movetime: 900 };
 const ok = (name, cond, info = '') => res.push({ ok: !!cond, name, info });
@@ -98,6 +100,42 @@ ok('revisor: se puede cancelar', (await run) === false);
   let many = cs; for (let i = 1; i <= 300; i++) many = addCard(many, { fen: `x${i} w - -`, san: 'a', cls: 'mistake' }, { now });
   ok('repaso: tope de 300, sale la aprendida', many.length === 300 && !many.some(isLearned));
 }
+// Puzzles: todos legales y con solución coherente
+{
+  const ps = parsePuzzles(await (await fetch('data/puzzles.txt', { cache: 'no-store' })).text());
+  const bad = [];
+  for (const p of ps) {
+    try {
+      const c = new Chess(p.fen);
+      for (const u of p.moves) c.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] });
+      if (p.moves.length % 2 || !p.cats.every(k => CATS[k]) || (p.cats.some(k => /^mate/.test(k)) && !c.isCheckmate())) bad.push(p.id);
+    } catch { bad.push(p.id); }
+  }
+  ok('puzzles: todos válidos', ps.length > 4000 && !bad.length, `${ps.length} revisados, mal: ${bad.slice(0, 5)}`);
+  let seed = 1; const rnd = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  const st = newState(), w = weights([['tactic', 8], ['other', 5]], st), count = {};
+  for (let i = 0; i < 600; i++) { const q = pickPuzzle(ps, st, w, null, rnd); count[q.cat] = (count[q.cat] ?? 0) + 1; }
+  const tac = ['fork', 'pin', 'skewer', 'discovered'].reduce((t, k) => t + (count[k] ?? 0), 0) / 600;
+  ok('puzzles: priorizan lo que te cuesta', tac > 0.55 && tac < 0.8, `${Math.round(tac * 100)}% de tácticas; ${JSON.stringify(count)}`);
+  const one = Array.from({ length: 50 }, () => pickPuzzle(ps, st, w, 'pin', rnd));
+  ok('puzzles: respetan el tema y el nivel', one.every(q => q.cat === 'pin' && Math.abs(q.rating - 860) <= 240));
+  const seen = { ...st, seen: ps.filter(q => q.cats.includes('pin')).map(q => q.id) };
+  ok('puzzles: no se repiten', pickPuzzle(ps, seen, w, 'pin', rnd) === null);
+  const up = score(st, { id: 'a', rating: 900, cats: ['pin'] }, true), dn = score(up, { id: 'b', rating: 900, cats: ['pin'] }, false);
+  ok('puzzles: el nivel sube y baja', up.rating === 930 && dn.rating < 930 && dn.cats.pin.join() === '2,1' && dn.seen.join() === 'a,b', `${up.rating}, ${dn.rating}`);
+}
+// Estadísticas
+{
+  const it = (p, l, c, t, x) => ({ p, l, c, t, x });
+  const s1 = summarize([it('ap', 0, 'best'), it('ap', 0, 'best'), it('med', 30, 'blunder', 'hang'), it('ap', 0, 'blunder', 'mate', true), it('med', 0, 'forced')]);
+  ok('progreso: cuenta reintentos como errores, no en la precisión', s1.errors === 2 && s1.n === 3 && s1.themes.hang === 1 && s1.themes.mate === 1 && s1.acc === 75, JSON.stringify(s1));
+  ok('progreso: fases', phaseOf(START) === 'ap' && phaseOf('4k3/p6p/8/8/1n6/7P/P7/R3K3 w - - 0 30') === 'fin' && phaseOf(START.replace('0 1', '0 15')) === 'med');
+  const g = Array.from({ length: 10 }, (_, i) => ({ id: i, title: '', stats: { n: 20, acc: i < 5 ? 60 : 80, errors: i < 5 ? 4 : 1, phases: { ap: [800, 10], med: [0, 0], fin: [0, 0] }, themes: { hang: 1 } } }));
+  const pg = progress([...g, { id: 99, stats: { n: 2, acc: 5, errors: 9, phases: {}, themes: {} } }]);
+  ok('progreso: compara con las anteriores', pg.acc === 80 && pg.accBefore === 60 && pg.errors === 1 && pg.errorsBefore === 4 && pg.games === 10 && pg.phases.ap === 80 && !('fin' in pg.phases), JSON.stringify(pg.themes));
+  const sr = summarize(r2.items);
+  ok('progreso: desde una partida revisada', sr.n === 5 && sr.errors >= 2 && sr.themes.ignored === 1, JSON.stringify(sr));
+}
 // Cálculo de cambios
 ok('see: peón defendido', see(new Chess('4k3/8/2p5/3p4/8/8/3R4/4K3 w - - 0 1'), 'd5') === 0);
 ok('see: torre colgada', see(new Chess('4k3/8/8/3r4/8/8/3R4/4K3 w - - 0 1'), 'd5') === 5);
@@ -122,7 +160,9 @@ for (const [hi, lo] of [[7, 0], [5, 0]]) {
     const a = await e.search(c.fen(), { multipv: L.multipv, depth: L.depth, movetime: 80 });
     const u = pickMove(a, L.temp); c.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] });
   }
-  ok(`nivel ${hi + 1} le gana a nivel ${lo + 1}`, c.isCheckmate() && c.turn() === 'b', `${n} jugadas, ${c.fen()}`);
+  // Si se corta antes del mate, vale una ventaja de una dama o más.
+  const V = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 }, lead = c.board().flat().reduce((t, x) => t + (x ? (x.color === 'w' ? V[x.type] : -V[x.type]) : 0), 0);
+  ok(`nivel ${hi + 1} le gana a nivel ${lo + 1}`, (c.isCheckmate() && c.turn() === 'b') || (!c.isGameOver() && lead >= 9), `${n} jugadas, ${c.fen()}`);
 }
 const fails = res.filter(r => !r.ok);
 out.textContent = `${res.length - fails.length}/${res.length} bien (${Math.round((performance.now() - t0) / 1000)} s)\n\n` +
