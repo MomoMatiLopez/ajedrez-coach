@@ -4,9 +4,10 @@ import { deviation, family, nameOf, parseNames } from './openings.js';
 import { OPENINGS, buildRepertoire } from './repertoire.js';
 import { ANSWER, CATS, REMEDY, newState, parseCounter, parsePuzzles, threatText, pickPuzzle, score, weights } from './training.js';
 import { CAUSES, PHASES, phaseOf, progress, summarize } from './stats.js';
+import { isDone, minutes, todayPlan, week } from './plan.js';
 import { ENDINGS, LIMITS, reply, spots, verdict } from './endings.js';
 import { ImportError, SITES, fetchGames, mergeGames, trimGames } from './import.js';
-import { addCard, dueCards, grade, isLearned, whenText, worth } from './practice.js';
+import { addCard, dayStart, dueCards, grade, isLearned, whenText, worth } from './practice.js';
 import { analyzeGame, buildReview, gameFromPgn, isBad, positions } from './review.js';
 import { CLASSES, LEVELS, hint, parseUci, pickMove, review, sanEs, threat, uci, winPct } from './coach.js';
 
@@ -29,6 +30,7 @@ let info = {};           // número de jugada -> {p, l, c, t} para las estadíst
 let gameId = Date.now(), tries = [];   // tries: errores que reintentaste
 let rv = null;           // revisión abierta: {game, data, ply}
 let pr = null;           // entrenamiento abierto. kind: 'cards' (tus errores), 'puzzle', 'line' (aperturas) o 'end' (finales)
+let planAt = -1;         // paso del plan diario en curso, o -1
 let playing = null;      // recorrido automático de la revisión: {target, timer}
 let selected = null, marks = [], arrows = [], hintStep = 0;
 
@@ -302,8 +304,8 @@ function countGame() {
 const loadCards = () => load('cards').list ?? [];
 const saveCards = list => store('cards', { list });
 
-function openPractice() {
-  const queue = dueCards(loadCards()).slice(0, 10);
+function openPractice(limit = 10) {
+  const queue = dueCards(loadCards()).slice(0, limit);
   if (!queue.length) return;
   reset();
   rv = null;
@@ -366,6 +368,7 @@ function finishCard(title, text, icon) {
   saveCards(cards);
   if (pr.clean) pr.right++;
   pr.state = 'done';
+  planTick();
   const card = cards.find(c => c.key === pr.card.key);
   say(pr.clean ? 'great' : 'info', title, text, card ? whenText(card) : '', icon);
   render();
@@ -398,7 +401,7 @@ function endPractice() {
   pr.ch = new Chess(pr.queue[n - 1].fen);
   say('great', 'Práctica terminada', `Resolviste ${pr.right} de ${n} sin ayuda.`,
     left ? `Te quedan ${left} para hoy.` : 'No te queda nada pendiente por hoy.', '★');
-  choices([...(left ? [['Seguir practicando', openPractice, 'main']] : []), ['Volver', exitReview, left ? '' : 'main']]);
+  choices([...(left ? [['Seguir practicando', () => openPractice(), 'main']] : []), ['Volver', exitReview, left ? '' : 'main']]);
   render();
 }
 
@@ -431,6 +434,7 @@ async function openPuzzles(only = null) {
 function nextPuzzle() {
   reset();
   const st = loadTactics(), p = pickPuzzle(pools[pr.pool], st, weights(progress(myGames()).themes, st), pr.only);
+  if (!p && planAt >= 0) { planTick(true); return planNext(); }
   if (!p) { pr.state = 'check'; say('great', '¡Los hiciste todos!', 'No quedan puzzles nuevos de este tema.', '', '★'); return render(); }
   const ch = new Chess(p.fen);
   Object.assign(pr, { p, ch, view: ch.turn() === 'w' ? 'b' : 'w', i: 0, state: 'check', clean: true, scored: false, seenThreat: false, step: 0, wrong: null, start: null });
@@ -523,6 +527,7 @@ function puzzleHint(solve) {
 
 function finishPuzzle() {
   scorePuzzle(pr.clean);
+  planTick();
   // Los que no salieron a la primera vuelven en la práctica.
   if (!pr.clean) saveCards(addCard(loadCards(), { fen: pr.start, san: pr.wrong, cls: 'blunder', puzzle: true }));
   const [name, idea] = CATS[pr.p.cat], st = loadTactics();
@@ -649,6 +654,8 @@ function finishLine() {
   const next = linesOf(line.opening.id).find(l => l.key !== key && (!lineCard(l.key) || (!isLearned(lineCard(l.key)) && lineCard(l.key).due <= Date.now())));
   say(clean ? 'great' : 'info', clean ? '¡Línea completa!' : 'Línea terminada', clean ? 'La jugaste entera sin ayuda.' : 'Necesitaste algo de ayuda: la repasamos pronto.',
     whenText(cards.find(c => c.key === key)), clean ? '★' : '→');
+  planTick();
+  if (planAt >= 0) { planChoices(() => openLine(key, true)); return render(); }
   choices([
     ...(line.moves.at(-1).san.includes('#') ? [] : [['Jugar desde aquí', () => playLine(line), 'main']]),
     ...(next ? [['Otra línea', () => openLine(next.key)]] : []),
@@ -765,10 +772,86 @@ function finishSpot() {
     : `Diste mate en ${moves} ${moves === 1 ? 'jugada' : 'jugadas'}.${spot.par && moves > spot.par ? ` Con juego perfecto son ${spot.par}.` : ''}`;
   say(clean ? 'great' : 'info', clean ? '¡Final dominado!' : 'Lo lograste', `${done}${clean ? '' : ' Necesitaste ayuda: lo repasamos pronto.'}`,
     whenText(cards.find(c => c.key === spot.key)), clean ? '★' : '→');
+  planTick();
+  if (planAt >= 0) { planChoices(() => openSpot(spot.key)); return render(); }
   const next = spots[spots.indexOf(spot) + 1];
   choices([...(next ? [[next.ending === e ? 'Siguiente posición' : 'Siguiente final', () => openSpot(next.key), 'main']] : []),
     ['Repetir', () => openSpot(spot.key)], ['Volver', () => { exitReview(); openEndings(); }]]);
   render();
+}
+
+// ---------- Plan diario ----------
+function getPlan() {
+  const g = progress(myGames());
+  return todayPlan(load('plan'), { cards: loadCards(), lineCards: loadLines(), endCards: loadEnds(),
+    lines: LINES.map(l => ({ key: l.key, group: l.opening.id })), spots: spots.map(s => s.key), phases: g.phases, games: g.games });
+}
+
+function stepText(s) {
+  const line = s.kind === 'line' && LINES.find(l => l.key === s.key), spot = s.kind === 'end' && spots.find(x => x.key === s.key);
+  return {
+    cards: () => ['Tus errores', 'Los que toca repasar hoy'],
+    puzzles: () => ['Puzzles', 'Más de lo que te cuesta'],
+    counter: () => ['Contraataque', '¿Atacar o defender?'],
+    line: () => [line.opening.name, `${line.name}. ${s.fresh ? 'Línea nueva' : 'Repaso'}`],
+    end: () => [spot.ending.name, `Posición ${spot.n}. ${s.fresh ? 'Nueva' : 'Repaso'}`],
+  }[s.kind]();
+}
+
+function openPlan() {
+  const plan = getPlan(), { steps } = plan, over = steps.every(isDone), begun = steps.some(s => s.done);
+  const total = steps.reduce((t, s) => t + s.done, 0), ok = steps.reduce((t, s) => t + s.ok, 0);
+  $('plan-title').textContent = over ? '¡Plan de hoy completo!' : 'Entrenar hoy';
+  $('plan-info').textContent = over ? `Hiciste ${total} ejercicios, ${ok} de ellos sin ayuda. Mañana te espera uno nuevo.`
+    : begun ? `Sigues donde quedaste. Te quedan unos ${minutes(steps)} minutos.` : `Unos ${minutes(steps)} minutos. Puedes cortar cuando quieras y seguir más tarde.`;
+  $('plan-steps').innerHTML = steps.map((s, i) => {
+    const [name, note] = stepText(s);
+    return `<li class="${isDone(s) ? 'done' : ''}"><i>${isDone(s) ? '✓' : i + 1}</i><span>${name}<small>${note}</small></span><small>${s.n > 1 ? `${s.done} de ${s.n}` : isDone(s) ? 'Listo' : ''}</small></li>`;
+  }).join('');
+  $('week').innerHTML = week(load('days').list ?? []).map(d =>
+    `<span class="${d.trained ? 'on' : ''}${d.today ? ' today' : ''}" aria-label="${d.trained ? 'Entrenaste' : 'Sin entrenar'}">${d.label}</span>`).join('');
+  $('btn-plan-go').textContent = over ? 'Más puzzles' : begun ? 'Seguir' : 'Empezar';
+  $('dlg-plan').showModal();
+}
+
+// Abre el siguiente paso pendiente, o el resumen si ya no queda ninguno.
+function planNext() {
+  const plan = getPlan();
+  planAt = plan.steps.findIndex(s => !isDone(s));
+  if (planAt < 0) { exitReview(); return openPlan(); }
+  store('plan', plan);
+  const s = plan.steps[planAt], left = s.n - s.done;
+  if (s.kind === 'cards') {
+    // Puede que ya los hayas repasado por tu cuenta.
+    if (!dueCards(loadCards()).length) { s.done = s.n; store('plan', plan); return planNext(); }
+    return openPractice(left);
+  }
+  if (s.kind === 'line') return openLine(s.key);
+  if (s.kind === 'end') return openSpot(s.key);
+  openPuzzles(s.kind === 'counter' ? 'counter' : null);
+}
+
+// Anota un ejercicio terminado del paso en curso. skip: no quedan más de ese tipo.
+function planTick(skip = false) {
+  if (planAt < 0) return;
+  const plan = load('plan'), s = plan.steps[planAt];
+  if (!isDone(s)) {
+    s.done = skip ? s.n : s.done + 1;
+    if (!skip && pr.clean) s.ok++;
+  }
+  store('plan', plan);
+  const days = load('days').list ?? [], today = dayStart(Date.now());
+  if (!days.includes(today)) store('days', { list: [...days, today].slice(-60) });
+}
+
+const planChoices = again => choices([['Seguir con el plan', planNext, 'main'], ['Repetir', again], ['Salir', exitReview]]);
+
+function planLabel() {
+  if (planAt < 0) return;
+  const { steps } = load('plan'), s = steps[planAt];
+  $('rival').textContent = `Plan, paso ${planAt + 1} de ${steps.length}`;
+  const count = s.n > 1 ? `: ${Math.min(s.n, s.done + (pr.state === 'done' ? 0 : 1))} de ${s.n}` : '';
+  $('status').textContent = stepText(s)[0] + count;
 }
 
 // ---------- Entrenar y progreso ----------
@@ -788,6 +871,8 @@ function openTrain() {
   const dueLines = dueCards(loadLines()).length;
   $('btn-openings').textContent = dueLines ? `Aperturas (${dueLines} por repasar)` : 'Aperturas';
   $('openings-info').textContent = `Líneas empezadas: ${loadLines().length} de ${LINES.length}.`;
+  const plan = getPlan(), left = plan.steps.filter(s => !isDone(s));
+  $('today-info').textContent = !left.length ? 'Completaste el plan de hoy.' : plan.steps.some(s => s.done) ? `Te quedan unos ${minutes(plan.steps)} minutos.` : `Una sesión armada para ti, de unos ${minutes(plan.steps)} minutos.`;
   const dueEnds = dueCards(loadEnds()).length;
   $('btn-endings').textContent = dueEnds ? `Finales (${dueEnds} por repasar)` : 'Finales';
   $('endings-info').textContent = `Posiciones empezadas: ${loadEnds().length} de ${spots.length}.`;
@@ -894,6 +979,7 @@ function renderPractice() {
 function exitReview() {
   reset();
   rv = pr = null;
+  planAt = -1;
   say('info', 'Seguimos', 'Volviste a tu partida.');
   nextTurn({ quiet: true });
 }
@@ -1107,7 +1193,7 @@ function render() {
   $('moves').innerHTML = rows.join('');
   const shown = rv ? hist.slice(0, rv.ply || undefined) : hist;
   $('opening').textContent = pr ? '' : openingOf(shown) ?? '';
-  if (pr) return renderPractice();
+  if (pr) { renderPractice(); return planLabel(); }
   if (rv) {
     const on = $('moves').querySelector('.on');
     $('moves').scrollLeft = on ? on.offsetLeft - $('moves').offsetLeft - $('moves').clientWidth / 2 : 0;
@@ -1127,7 +1213,7 @@ function render() {
   // Ofrece practicar solo entre partidas, para no distraer mientras juegas.
   const free = (phase === 'player' && hist.length < 2) || phase === 'over', due = free ? dueCards(loadCards()).length : 0;
   $('practice-bar').hidden = !free;
-  $('btn-practice').textContent = due ? `Practicar mis errores (${due})` : 'Resolver puzzles';
+  $('btn-practice').textContent = free && !getPlan().steps.every(isDone) ? 'Entrenar hoy' : due ? `Practicar mis errores (${due})` : 'Resolver puzzles';
 }
 
 // Desliza las piezas de las jugadas dadas; se llama después de render().
@@ -1281,13 +1367,18 @@ $('btn-pgn').onclick = reviewPgn;
 $('btn-import').onclick = importGames;
 $('imp-user').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); importGames(); } });
 $('btn-exit').onclick = exitReview;
-$('btn-practice').onclick = () => (dueCards(loadCards()).length ? openPractice() : openPuzzles());
+$('btn-practice').onclick = () => (!getPlan().steps.every(isDone) ? openPlan() : dueCards(loadCards()).length ? openPractice() : openPuzzles());
 $('btn-practice2').onclick = () => { $('dlg-train').close(); openPractice(); };
 $('btn-train').onclick = openTrain;
 $('btn-puzzles').onclick = () => { $('dlg-train').close(); openPuzzles(); };
 $('puzzle-cat').innerHTML = '<option value="">Elegir…</option>' + Object.entries(CATS).filter(([k]) => k !== 'counter').map(([k, [name]]) => `<option value="${k}">${name}</option>`).join('');
 $('puzzle-cat').onchange = e => { if (e.target.value) { $('dlg-train').close(); openPuzzles(e.target.value); } };
 $('btn-counter').onclick = () => { $('dlg-train').close(); openPuzzles('counter'); };
+$('btn-today').onclick = () => { $('dlg-train').close(); openPlan(); };
+$('btn-plan-go').onclick = () => {
+  $('dlg-plan').close();
+  if (getPlan().steps.every(isDone)) openPuzzles(); else planNext();
+};
 $('btn-endings').onclick = () => { $('dlg-train').close(); openEndings(); };
 $('endings').addEventListener('click', e => {
   const key = e.target.closest('[data-spot]')?.dataset.spot;
@@ -1305,7 +1396,7 @@ $('progress').addEventListener('click', e => {
 });
 $('btn-phint').onclick = () => practiceHint(false);
 $('btn-psolve').onclick = () => practiceHint(true);
-$('btn-pnext').onclick = () => (pr.kind === 'puzzle' ? nextPuzzle : nextCard)();
+$('btn-pnext').onclick = () => (planAt >= 0 && isDone(load('plan').steps[planAt]) ? planNext : pr.kind === 'puzzle' ? nextPuzzle : nextCard)();
 $('btn-prev').onclick = () => goTo(rv.ply - 1);
 $('btn-next').onclick = () => goTo(rv.ply + 1);
 $('btn-key').onclick = keyButton;

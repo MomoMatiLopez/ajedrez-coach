@@ -85,3 +85,9 @@ input { accent-color:var(--accent); width:20px; height:20px; }
 .row { display:flex; justify-content:flex-end; gap:8px; } .fine { color:var(--dim); font-size:13px; }
 #promo { grid-template-columns:repeat(4,1fr); gap:8px; } #promo button { background:var(--dark); padding:4px; } #promo img { width:100%; display:block; }
 @media (prefers-reduced-motion:reduce) { * { transition:none !important; } }
+#dlg-plan { max-height:90dvh; overflow-y:auto; } #plan-steps { list-style:none; margin:0; padding:0; display:grid; gap:8px; }
+#plan-steps li { display:grid; grid-template-columns:28px 1fr auto; align-items:center; gap:10px; background:#25282f; border-radius:10px; padding:10px 12px; }
+#plan-steps i { font-style:normal; width:26px; height:26px; line-height:26px; text-align:center; border-radius:50%; background:#414753; font-size:13px; }
+#plan-steps li.done i { background:var(--accent); color:#16210f; } #plan-steps small { color:var(--dim); } #plan-steps span small { display:block; }
+#week { display:grid; grid-template-columns:repeat(7,1fr); gap:6px; margin-top:8px; text-align:center; font-size:13px; }
+#week span { padding:8px 0; border-radius:8px; background:#25282f; color:var(--dim); } #week .on { background:var(--accent); color:#16210f; font-weight:600; } #week .today { outline:2px solid #8f97a5; }

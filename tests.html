@@ -5,6 +5,7 @@ import { Chess } from './vendor/chess.js';
 import { Engine } from './engine.js';
 import { analyzeGame, buildReview, gameFromPgn } from './review.js';
 import { INTERVALS, addCard, dayStart, dueCards, grade, isLearned, whenText, worth } from './practice.js';
+import { buildPlan, isDone, minutes, todayPlan, week } from './plan.js';
 import { LIMITS, reply, spots, verdict } from './endings.js';
 import { fetchGames, fromChesscom, fromLichess, mergeGames, trimGames } from './import.js';
 import { deviation, nameOf, parseNames } from './openings.js';
@@ -155,6 +156,27 @@ ok('revisor: se puede cancelar', (await run) === false);
   const r = new Chess(s('cuadrado/0').fen); r.move('Kd6');
   ok('finales: en el cuadrado, el rival corre con el peón', reply(s('cuadrado/0').ending, r, await e.search(r.fen(), F)) === 'a5a6');
   e.worker.terminate();
+}
+// Plan diario
+{
+  const now = new Date(2027, 0, 6, 12).getTime(), D = 864e5;   // miércoles
+  const { lines } = buildRepertoire(), L = lines.map(l => ({ key: l.key, group: l.opening.id })), S = spots.map(s => s.key);
+  const card = (key, due) => ({ key, due, box: 1 }), base = { cards: [], lineCards: [], endCards: [], lines: L, spots: S };
+  const sum = p => p.map(s => s.kind + s.n).join(), first = buildPlan(base, now);
+  ok('plan: primer día', sum(first) === 'puzzles11,counter2,line1,end1' && first[2].fresh && first[3].key === S[0], `${sum(first)}, ${minutes(first)} min`);
+  const full = buildPlan({ ...base, cards: Array.from({ length: 9 }, (_, i) => card('c' + i, 0)), lineCards: [card(L[0].key, now + D), card(L[6].key, now - D)], endCards: [card(S[0], now - D)] }, now);
+  ok('plan: primero lo que toca repasar', sum(full) === 'cards5,puzzles6,counter2,line1,end1' && full[3].key === L[6].key && !full[3].fresh && full[4].key === S[0], `${sum(full)}, ${minutes(full)} min`);
+  const turn = buildPlan({ ...base, lineCards: [card(L[0].key, now + D)] }, now);
+  ok('plan: reparte las aperturas nuevas', turn[2].key.split('/')[0] !== L[0].group, turn[2].key);
+  const fin = buildPlan({ ...base, phases: { ap: 90, med: 85, fin: 70 }, games: 5 }, now);
+  ok('plan: refuerza la fase floja', sum(fin) === 'puzzles8,counter2,line1,end1,end1' && fin[3].key !== fin[4].key, sum(fin));
+  ok('plan: dura unos 15 minutos', [first, full, turn, fin].every(p => minutes(p) >= 11 && minutes(p) <= 18), [first, full, turn, fin].map(minutes).join());
+  const all = buildPlan({ ...base, lineCards: L.map(l => card(l.key, now + D)), endCards: S.map(k => card(k, now + D)) }, now);
+  ok('plan: sin nada nuevo ni pendiente', sum(all) === 'puzzles17,counter2', sum(all));
+  const saved = { day: new Date(2027, 0, 6).getTime(), steps: [{ kind: 'puzzles', n: 3, done: 1, ok: 1 }] };
+  ok('plan: sigue hoy y se renueva mañana', todayPlan(saved, base, now) === saved && todayPlan(saved, base, now + D) !== saved && !isDone(saved.steps[0]));
+  const w = week([new Date(2027, 0, 4).getTime(), new Date(2027, 0, 3).getTime()], now);
+  ok('plan: semana de lunes a domingo', w.map(d => +d.trained).join('') === '1000000' && w[2].today);
 }
 // Importar
 {

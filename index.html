@@ -105,18 +105,31 @@
 <dialog id="dlg-train">
   <form method="dialog">
     <h2>Entrenar</h2>
-    <div><button type="button" id="btn-practice2" class="main wide">Practicar mis errores</button>
+    <div><button type="button" id="btn-today" class="main wide">Entrenar hoy</button>
+      <p id="today-info" class="fine"></p></div>
+    <div><button type="button" id="btn-practice2" class="wide alt">Practicar mis errores</button>
       <p id="practice-info" class="fine"></p></div>
-    <div><button type="button" id="btn-puzzles" class="main wide">Puzzles a tu medida</button>
+    <div><button type="button" id="btn-puzzles" class="wide alt">Puzzles a tu medida</button>
       <p id="puzzle-info" class="fine"></p></div>
     <label>O elige un tema<select id="puzzle-cat"></select></label>
-    <div><button type="button" id="btn-counter" class="main wide">Contraataque</button>
+    <div><button type="button" id="btn-counter" class="wide alt">Contraataque</button>
       <p id="counter-info" class="fine"></p></div>
-    <div><button type="button" id="btn-openings" class="main wide">Aperturas</button>
+    <div><button type="button" id="btn-openings" class="wide alt">Aperturas</button>
       <p id="openings-info" class="fine"></p></div>
-    <div><button type="button" id="btn-endings" class="main wide">Finales</button>
+    <div><button type="button" id="btn-endings" class="wide alt">Finales</button>
       <p id="endings-info" class="fine"></p></div>
     <button type="button" id="btn-progress" class="wide alt">Ver mi progreso</button>
+    <div class="row"><button class="plain">Cerrar</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlg-plan">
+  <form method="dialog">
+    <h2 id="plan-title">Entrenar hoy</h2>
+    <p id="plan-info"></p>
+    <ol id="plan-steps"></ol>
+    <div><h3>Esta semana</h3><div id="week"></div></div>
+    <button type="button" id="btn-plan-go" class="main wide"></button>
     <div class="row"><button class="plain">Cerrar</button></div>
   </form>
 </dialog>
