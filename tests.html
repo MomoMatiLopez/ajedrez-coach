@@ -1,0 +1,77 @@
+<!DOCTYPE html><html lang="es"><meta charset="utf-8"><title>Pruebas del coach</title>
+<body style="font:14px system-ui"><pre id="out">Corriendo…</pre>
+<script type="module">
+import { Chess } from './vendor/chess.js';
+import { Engine } from './engine.js';
+import { review, see, hanging, hint, threat, classify, pickMove, LEVELS, uci } from './coach.js';
+const res = [], A = { depth: 15, movetime: 900 };
+const ok = (name, cond, info = '') => res.push({ ok: !!cond, name, info });
+const after = sans => { const c = new Chess(); sans.split(' ').filter(Boolean).forEach(s => c.move(s)); return c.fen(); };
+const START = after('');
+
+// [nombre, FEN, jugada, clases aceptadas, texto esperado]
+const bad = ['mistake', 'blunder'], good = ['best', 'excellent', 'good'];
+const cases = [
+  ['mate del loco', after('f3 e5'), 'g2g4', ['blunder'], /mate en una jugada, empezando con Dh4/],
+  ['mate del pastor sin ver', after('e4 e5 Bc4 Nc6 Qh5'), 'g8f6', ['blunder'], /mate en una jugada, empezando con Dxf7/],
+  ['da mate', after('e4 e5 Bc4 Nc6 Qh5 Nf6'), 'h5f7', ['best'], /Jaque mate/],
+  ['mate que se escapa', after('e4 e5 Bc4 Nc6 Qh5 Nf6'), 'b1c3', bad, /Tenías mate en una jugada/],
+  ['cuelga la dama', after('e4 e5 Nf3 Nc6'), 'f3g5', bad, /caballo no está a salvo en g5.*Dxg5/],
+  ['deja pieza atacada', after('e4 e5 Nf3 Nc6 Bb5 a6'), 'h2h3', bad, /alfil de b5 estaba bajo ataque.*axb5/],
+  ['quita el defensor', '4r1k1/5ppp/8/8/4N3/3P4/5PPP/6K1 w - - 0 30', 'd3d4', bad, /peón defendía e4.*caballo/],
+  ['permite ataque doble', '4k3/p6p/8/8/1n6/7P/P7/R3K3 w - - 0 30', 'h3h4', bad, /ataque doble: Cc2\+ amenaza a la vez tu rey y tu torre/],
+  ['permite clavada', '4kb2/1p3ppp/8/p7/8/3Q4/5PPP/4K3 w - - 0 30', 'd3c3', bad, /clavada: con Ab4, tu dama queda en línea con tu rey/],
+  ['hace ataque doble', '4k3/p7/8/8/1n6/7P/P7/R3K3 b - - 0 30', 'b4c2', ['best'], /ataque doble con el caballo sobre el rey y la torre/],
+  ['captura limpia', '6k1/5ppp/8/8/3n4/8/5PPP/3R2K1 w - - 0 25', 'd1d4', good, /captura un caballo sin defensa en d4/],
+  ['ahogado', '7k/8/6K1/8/8/8/8/5Q2 w - - 0 60', 'f1f7', ['blunder'], /Ahogaste/],
+  ['enroque', after('e4 e5 Nf3 Nc6 Bc4 Bc5'), 'e1g1', good, /pone al rey a salvo/],
+  ['desarrollo', after('e4 e5'), 'g1f3', good, /desarrolla el caballo/],
+  ['centro', START, 'e2e4', good, /ocupa el centro/],
+  ['rey pierde enroque', after('e4 e5 Nf3 Nc6 Bc4 Bc5'), 'e1e2', ['inaccuracy', 'mistake', 'blunder'], /./],
+  ['negras cuelgan dama', after('e4 e5 Nf3'), 'd8g5', ['blunder'], /dama no está a salvo en g5.*Cxg5/],
+];
+const engines = [new Engine(), new Engine()];
+const t0 = performance.now();
+await Promise.all(engines.map(async (e, k) => {
+  for (let i = k; i < cases.length; i += 2) {
+    const [name, fen, u, cls, rx] = cases[i];
+    try {
+      const before = await e.search(fen, A), c = new Chess(fen);
+      c.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] });
+      const r = review({ fen, u, before, after: c.isGameOver() ? null : await e.search(c.fen(), A) });
+      ok(name, cls.includes(r.cls) && rx.test(r.text + ' ' + (r.detail ?? '')), `${r.cls} | ${r.text} ${r.detail ?? ''} | ${r.bestWhy ?? ''}`);
+    } catch (err) { ok(name, false, err.stack); }
+  }
+}));
+const e = engines[0];
+// Cálculo de cambios
+ok('see: peón defendido', see(new Chess('4k3/8/2p5/3p4/8/8/3R4/4K3 w - - 0 1'), 'd5') === 0);
+ok('see: torre colgada', see(new Chess('4k3/8/8/3r4/8/8/3R4/4K3 w - - 0 1'), 'd5') === 5);
+ok('hanging: nada al inicio', hanging(START, 'w').length === 0);
+// Aviso y pistas
+const f1 = after('e4 e5 Nf3 Nc6 Bb5 a6'), a1 = await e.search(f1, A);
+ok('avisa amenaza', /alfil de b5/.test(threat(f1, a1)?.text), threat(f1, a1)?.text);
+ok('sin aviso al inicio', threat(START, await e.search(START, A)) === null);
+const h1 = hint(f1, a1, 1), h2 = hint(f1, a1, 2);
+ok('pista 1 no da la jugada', h1.arrows.length === 0 && h1.squares.length === 1, h1.text);
+ok('pista 2 muestra flecha', h2.arrows.length === 1, h2.text);
+ok('clasificación', classify({ cpBefore: 900, cpAfter: 700, legalCount: 9 }) !== 'blunder' && classify({ cpBefore: 0, cpAfter: -500, legalCount: 9 }) === 'blunder');
+// Cancelar
+const p = e.search(START, { depth: 40, movetime: 5000 }); const q = e.search(f1, A);
+setTimeout(() => e.cancel(), 150);
+ok('cancelar', (await p) === null && (await q) === null && (await e.search(f1, { depth: 6 }))?.best);
+// Partida entre niveles: todas las jugadas legales y el nivel alto gana
+for (const [hi, lo] of [[5, 0], [3, 0]]) {
+  const c = new Chess(); let n = 0;
+  while (!c.isGameOver() && n++ < 160) {
+    const L = LEVELS[c.turn() === 'w' ? hi : lo];
+    const a = await e.search(c.fen(), { multipv: L.multipv, depth: L.depth, movetime: 80 });
+    const u = pickMove(a, L.temp); c.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] });
+  }
+  ok(`nivel ${hi + 1} le gana a nivel ${lo + 1}`, c.isCheckmate() && c.turn() === 'b', `${n} jugadas, ${c.fen()}`);
+}
+const fails = res.filter(r => !r.ok);
+out.textContent = `${res.length - fails.length}/${res.length} bien (${Math.round((performance.now() - t0) / 1000)} s)\n\n` +
+  res.map(r => `${r.ok ? 'OK   ' : 'FALLA'} ${r.name}: ${r.info}`).join('\n');
+document.title = 'LISTO';
+</script></body></html>

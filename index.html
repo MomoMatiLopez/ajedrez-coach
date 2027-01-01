@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#22252b">
+<title>Ajedrez con coach</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <header>
+    <div><strong id="rival">Rival</strong><span id="status" role="status"></span></div>
+    <button id="btn-settings" class="plain">Ajustes</button>
+  </header>
+  <div id="evalbar" aria-hidden="true"><i></i></div>
+  <div id="board" aria-label="Tablero de ajedrez"></div>
+  <section id="coach" aria-live="polite">
+    <span id="badge"></span>
+    <div><h2 id="coach-title"></h2><p id="coach-text"></p><p id="coach-more"></p></div>
+    <div id="choices"></div>
+  </section>
+  <div id="moves"></div>
+  <nav>
+    <button id="btn-hint">Pista</button>
+    <button id="btn-undo">Deshacer</button>
+    <button id="btn-new">Nueva</button>
+  </nav>
+</main>
+
+<dialog id="dlg-new">
+  <form method="dialog">
+    <h2>Nueva partida</h2>
+    <label>Nivel del rival<select id="new-level"></select></label>
+    <fieldset><legend>Juegas con</legend>
+      <label><input type="radio" name="color" value="w" checked> Blancas</label>
+      <label><input type="radio" name="color" value="b"> Negras</label>
+      <label><input type="radio" name="color" value="r"> Al azar</label>
+    </fieldset>
+    <div class="row"><button value="cancel" class="plain">Cancelar</button><button value="ok" class="main">Empezar</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlg-settings">
+  <form method="dialog">
+    <h2>Ajustes</h2>
+    <label>El coach te detiene ante<select id="set-pause">
+      <option value="mistake">Errores y errores graves</option>
+      <option value="blunder">Solo errores graves</option>
+      <option value="never">Nunca, solo comenta</option>
+    </select></label>
+    <label class="check"><input type="checkbox" id="set-threats"> Avisarme de amenazas antes de mover</label>
+    <label class="check"><input type="checkbox" id="set-eval"> Mostrar barra de ventaja</label>
+    <p class="fine">Motor: Stockfish 19 (GPLv3). Piezas: Colin M.L. Burnett.</p>
+    <div class="row"><button class="main">Listo</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlg-promo"><form method="dialog" id="promo"></form></dialog>
+<script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+# Ajedrez con coach
+
+App web instalable (PWA) para jugar contra Stockfish con un coach que comenta tus jugadas.
+No tiene servidor: son archivos estáticos y funciona sin conexión después de la primera carga.
+
+- `coach.js`: clasificación, explicaciones, pistas y niveles del rival (`LEVELS`).
+- `app.js`: pantalla y flujo de la partida. `engine.js`: comunicación con Stockfish.
+- `tests.html`: pruebas del coach; se abre en el navegador.
+
+Probar en la PC: `python -m http.server 8765 --bind 127.0.0.1` y abrir http://localhost:8765
+
+Para instalarla en el celular hay que publicarla en un sitio con HTTPS.
+Al publicar cambios, subir el número de `CACHE` en `sw.js`.
+
+Licencia GPLv3 (por Stockfish, ver `LICENSE`). Stockfish.js: https://github.com/nmrugg/stockfish.js
+chess.js: BSD-2. Piezas "cburnett" de Colin M.L. Burnett, tomadas de Lichess.
