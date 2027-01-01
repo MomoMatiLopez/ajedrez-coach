@@ -4,6 +4,7 @@ import { deviation, family, nameOf, parseNames } from './openings.js';
 import { OPENINGS, buildRepertoire } from './repertoire.js';
 import { ANSWER, CATS, REMEDY, newState, parseCounter, parsePuzzles, threatText, pickPuzzle, score, weights } from './training.js';
 import { CAUSES, PHASES, phaseOf, progress, summarize } from './stats.js';
+import { ENDINGS, LIMITS, reply, spots, verdict } from './endings.js';
 import { ImportError, SITES, fetchGames, mergeGames, trimGames } from './import.js';
 import { addCard, dueCards, grade, isLearned, whenText, worth } from './practice.js';
 import { analyzeGame, buildReview, gameFromPgn, isBad, positions } from './review.js';
@@ -27,7 +28,7 @@ let phase = 'idle';      // player | review | paused | bot | over
 let info = {};           // número de jugada -> {p, l, c, t} para las estadísticas
 let gameId = Date.now(), tries = [];   // tries: errores que reintentaste
 let rv = null;           // revisión abierta: {game, data, ply}
-let pr = null;           // entrenamiento abierto. kind: 'cards' (tus errores), 'puzzle' o 'line' (aperturas)
+let pr = null;           // entrenamiento abierto. kind: 'cards' (tus errores), 'puzzle', 'line' (aperturas) o 'end' (finales)
 let playing = null;      // recorrido automático de la revisión: {target, timer}
 let selected = null, marks = [], arrows = [], hintStep = 0;
 
@@ -374,6 +375,7 @@ async function practiceHint(solve) {
   if (pr?.state !== 'ask') return;
   if (pr.kind === 'puzzle') return puzzleHint(solve);
   if (pr.kind === 'line') return lineHint(solve);
+  if (pr.kind === 'end') return endHint(solve);
   const mine = gen, a = await pr.before;
   if (!a || mine !== gen || pr.state !== 'ask') return;
   pr.clean = false;
@@ -669,6 +671,106 @@ function playLine(line) {
   nextTurn();
 }
 
+// ---------- Finales ----------
+const loadEnds = () => load('endings').list ?? [];
+
+function openEndings() {
+  const cards = loadEnds(), now = Date.now();
+  $('endings').innerHTML = ENDINGS.map(e => {
+    const all = spots.filter(s => s.ending === e), card = s => cards.find(c => c.key === s.key);
+    return `<details><summary><span>${e.name}</span><small>${all.filter(s => card(s)?.box).length} de ${all.length}</small></summary>
+      <p><b>${e.goal === 'win' ? 'Objetivo: ganar.' : 'Objetivo: salvar las tablas.'}</b> ${e.idea}</p><p><b>Consejo:</b> ${e.tip}</p>
+      ${all.map(s => {
+        const c = card(s);
+        return `<button type="button" class="line" data-spot="${s.key}">Posición ${s.n}<small>${!c ? 'Nueva' : isLearned(c) ? 'Aprendida' : c.due <= now ? 'Toca repasar' : whenText(c)}</small></button>`;
+      }).join('')}</details>`;
+  }).join('');
+  $('dlg-endings').showModal();
+}
+
+function openSpot(key) {
+  reset();
+  rv = null;
+  const spot = spots.find(s => s.key === key), c = new Chess(spot.fen);
+  pr = { kind: 'end', spot, ch: c, view: c.turn(), state: 'ask', clean: true, moves: 0, step: 0 };
+  choices();
+  say('info', spot.ending.goal === 'win' ? 'Gana esta posición' : 'Salva las tablas', spot.ending.idea, 'Juegas contra el motor. Te aviso si se escapa el resultado.', '♔');
+  render();
+}
+
+async function endMove(u, dragged) {
+  const mine = gen, e = pr.spot.ending, moved = pr.ch.move(parseUci(u)), san = sanEs(moved.san);
+  selected = null; marks = []; arrows = [];
+  pr.state = 'check'; pr.moves++; pr.step = 0;
+  render();
+  slide([moved], { dragged });
+  const a = pr.ch.isGameOver() ? null : await engine.search(pr.ch.fen(), LIMITS);
+  if (mine !== gen || (!a && !pr.ch.isGameOver())) return;
+  const v = verdict(e, pr.ch, a, pr.moves);
+  if (v === 'done') return finishSpot();
+  if (v !== 'ok') return endSlip(v, san, 1);
+  later(250, () => {
+    const back = pr.ch.move(parseUci(reply(e, pr.ch, a)));
+    render();
+    slide([back]);
+    if (pr.ch.isGameOver()) return e.goal === 'draw' && !pr.ch.isCheckmate() ? finishSpot() : endSlip('draw', san, 2);
+    pr.state = 'ask';
+    say('great', `${san}: bien`, a.lines[0].mate < 0 ? `Mate en ${-a.lines[0].mate} si sigues con precisión.`
+      : e.goal === 'win' ? 'Sigues ganando.' : 'Las tablas siguen a salvo.', `Responde ${sanEs(back.san)}.`, '✓');
+    render();
+  });
+}
+
+// Se escapó el resultado: explica y deja volver atrás. plies: cuántas jugadas hay que deshacer.
+function endSlip(why, san, plies) {
+  const e = pr.spot.ending;
+  pr.clean = false;
+  pr.state = 'wrong';
+  const text = { stalemate: 'El rey rival no está en jaque y no puede mover: ahogado, tablas.', draw: 'La partida termina en tablas.',
+    slip: 'Con la mejor defensa, el rival ya empata.', lost: 'Ahora el rival gana.' }[why];
+  say('bad', `${san}: se escapa`, text, e.tip, '✗');
+  choices([['Intentar otra vez', () => {
+    const undone = Array.from({ length: plies }, () => pr.ch.undo());
+    pr.moves--;
+    pr.state = 'ask';
+    say('info', 'Otra vez', e.idea, '', '♔');
+    choices();
+    render();
+    slide(undone, { back: true });
+  }, 'main']]);
+  render();
+}
+
+async function endHint(solve) {
+  const mine = gen, e = pr.spot.ending, len = pr.ch.history().length;
+  // El primer toque recuerda el método; no cuenta como ayuda.
+  if (!solve && !pr.step++) return say('info', 'Recuerda el método', e.idea, `${e.tip} Toca Pista otra vez para ver la jugada.`, '?');
+  pr.clean = false;
+  const a = await engine.search(pr.ch.fen(), LIMITS);
+  if (mine !== gen || !a || pr.ch.history().length !== len || pr.state !== 'ask') return;
+  const m = pr.ch.move(parseUci(a.best));
+  pr.ch.undo();
+  arrows = [{ from: m.from, to: m.to, color: 'green' }];
+  say('info', `Va ${sanEs(m.san)}`, e.tip, 'Juégala para seguir.', '→');
+  render();
+}
+
+function finishSpot() {
+  const { spot, clean, moves } = pr, e = spot.ending, list = loadEnds();
+  pr.state = 'end';
+  arrows = []; marks = [];
+  const cards = grade(list.some(c => c.key === spot.key) ? list : [...list, { key: spot.key, box: 0, due: 0, seen: 0, ok: 0 }], spot.key, clean);
+  store('endings', { list: cards });
+  const done = e.goal === 'draw' ? 'Salvaste las tablas.' : e.end === 'queen' && !pr.ch.isCheckmate() ? 'Coronaste, y con eso la partida está ganada.'
+    : `Diste mate en ${moves} ${moves === 1 ? 'jugada' : 'jugadas'}.${spot.par && moves > spot.par ? ` Con juego perfecto son ${spot.par}.` : ''}`;
+  say(clean ? 'great' : 'info', clean ? '¡Final dominado!' : 'Lo lograste', `${done}${clean ? '' : ' Necesitaste ayuda: lo repasamos pronto.'}`,
+    whenText(cards.find(c => c.key === spot.key)), clean ? '★' : '→');
+  const next = spots[spots.indexOf(spot) + 1];
+  choices([...(next ? [[next.ending === e ? 'Siguiente posición' : 'Siguiente final', () => openSpot(next.key), 'main']] : []),
+    ['Repetir', () => openSpot(spot.key)], ['Volver', () => { exitReview(); openEndings(); }]]);
+  render();
+}
+
 // ---------- Entrenar y progreso ----------
 // Las partidas importadas cuentan solo si las sumaste a tu práctica.
 const myGames = () => loadGames().filter(g => g.stats);
@@ -686,6 +788,9 @@ function openTrain() {
   const dueLines = dueCards(loadLines()).length;
   $('btn-openings').textContent = dueLines ? `Aperturas (${dueLines} por repasar)` : 'Aperturas';
   $('openings-info').textContent = `Líneas empezadas: ${loadLines().length} de ${LINES.length}.`;
+  const dueEnds = dueCards(loadEnds()).length;
+  $('btn-endings').textContent = dueEnds ? `Finales (${dueEnds} por repasar)` : 'Finales';
+  $('endings-info').textContent = `Posiciones empezadas: ${loadEnds().length} de ${spots.length}.`;
   const [n, good] = st.cats.counter ?? [0, 0];
   $('counter-info').textContent = n ? `Resueltas: ${good} de ${n}.` : 'El rival te amenaza: ¿contraatacas o te defiendes?';
   $('dlg-train').showModal();
@@ -761,6 +866,15 @@ function renderPractice() {
     return;
   }
   $('btn-pnext').hidden = false;
+  if (pr.kind === 'end') {
+    $('rival').textContent = pr.spot.ending.goal === 'win' ? 'Final: gana' : 'Final: salva las tablas';
+    $('status').textContent = pr.spot.ending.name;
+    $('btn-phint').disabled = $('btn-psolve').disabled = pr.state !== 'ask';
+    $('btn-pnext').hidden = true;
+    $('nav-practice').hidden = pr.state === 'end';
+    $('evalbar').hidden = true;
+    return;
+  }
   if (pr.kind === 'puzzle') {
     $('rival').textContent = pr.only === 'counter' ? 'Contraataque' : 'Puzzles';
     $('status').textContent = pr.only === 'counter' ? '¿Atacar o defender?' : pr.only ? CATS[pr.only][0] : 'A tu medida';
@@ -1084,7 +1198,7 @@ async function tryMove(from, to, dragged) {
     if (!p || mine !== gen || !canMove()) { selected = null; render(); return true; }
     u = from + to + p;
   }
-  (pr ? { puzzle: puzzleMove, line: lineMove, cards: practiceMove }[pr.kind] : playerMove)(u, dragged);
+  (pr ? { puzzle: puzzleMove, line: lineMove, end: endMove, cards: practiceMove }[pr.kind] : playerMove)(u, dragged);
   return true;
 }
 
@@ -1174,6 +1288,11 @@ $('btn-puzzles').onclick = () => { $('dlg-train').close(); openPuzzles(); };
 $('puzzle-cat').innerHTML = '<option value="">Elegir…</option>' + Object.entries(CATS).filter(([k]) => k !== 'counter').map(([k, [name]]) => `<option value="${k}">${name}</option>`).join('');
 $('puzzle-cat').onchange = e => { if (e.target.value) { $('dlg-train').close(); openPuzzles(e.target.value); } };
 $('btn-counter').onclick = () => { $('dlg-train').close(); openPuzzles('counter'); };
+$('btn-endings').onclick = () => { $('dlg-train').close(); openEndings(); };
+$('endings').addEventListener('click', e => {
+  const key = e.target.closest('[data-spot]')?.dataset.spot;
+  if (key) { $('dlg-endings').close(); openSpot(key); }
+});
 $('btn-openings').onclick = () => { $('dlg-train').close(); openOpenings(); };
 $('openings').addEventListener('click', e => {
   const key = e.target.closest('[data-line]')?.dataset.line;

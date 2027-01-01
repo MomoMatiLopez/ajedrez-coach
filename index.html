@@ -114,6 +114,8 @@
       <p id="counter-info" class="fine"></p></div>
     <div><button type="button" id="btn-openings" class="main wide">Aperturas</button>
       <p id="openings-info" class="fine"></p></div>
+    <div><button type="button" id="btn-endings" class="main wide">Finales</button>
+      <p id="endings-info" class="fine"></p></div>
     <button type="button" id="btn-progress" class="wide alt">Ver mi progreso</button>
     <div class="row"><button class="plain">Cerrar</button></div>
   </form>
@@ -122,7 +124,15 @@
 <dialog id="dlg-openings">
   <form method="dialog">
     <h2>Aperturas</h2>
-    <div id="openings"></div>
+    <div id="openings" class="lessons"></div>
+    <div class="row"><button class="plain">Cerrar</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlg-endings">
+  <form method="dialog">
+    <h2>Finales</h2>
+    <div id="endings" class="lessons"></div>
     <div class="row"><button class="plain">Cerrar</button></div>
   </form>
 </dialog>

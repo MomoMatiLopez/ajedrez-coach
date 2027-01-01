@@ -5,6 +5,7 @@ import { Chess } from './vendor/chess.js';
 import { Engine } from './engine.js';
 import { analyzeGame, buildReview, gameFromPgn } from './review.js';
 import { INTERVALS, addCard, dayStart, dueCards, grade, isLearned, whenText, worth } from './practice.js';
+import { LIMITS, reply, spots, verdict } from './endings.js';
 import { fetchGames, fromChesscom, fromLichess, mergeGames, trimGames } from './import.js';
 import { deviation, nameOf, parseNames } from './openings.js';
 import { OPENINGS, buildRepertoire } from './repertoire.js';
@@ -126,6 +127,34 @@ ok('revisor: se puede cancelar', (await run) === false);
   ok('puzzles: no se repiten', pickPuzzle(ps, seen, w, 'pin', rnd) === null);
   const up = score(st, { id: 'a', rating: 900, cats: ['pin'] }, true), dn = score(up, { id: 'b', rating: 900, cats: ['pin'] }, false);
   ok('puzzles: el nivel sube y baja', up.rating === 930 && dn.rating < 930 && dn.cats.pin.join() === '2,1' && dn.seen.join() === 'a,b', `${up.rating}, ${dn.rating}`);
+}
+// Finales: jugando la mejor jugada, cada posición tiene que llegar a su objetivo sin avisos falsos.
+{
+  const bad = [], lens = [], todo = [...spots], F = { ...LIMITS, movetime: 250 };
+  await Promise.all(Array.from({ length: 6 }, async () => {
+    const e = new Engine();
+    for (let s; (s = todo.shift());) {
+      const c = new Chess(s.fen); let n = 0, v = 'ok';
+      while (v === 'ok' && n < 60) {
+        const a = await e.search(c.fen(), F), play = u => c.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] });
+        play(a.best); n++;
+        const b = c.isGameOver() ? null : await e.search(c.fen(), F);
+        v = verdict(s.ending, c, b, n);
+        if (v === 'ok') { play(reply(s.ending, c, b)); if (c.isGameOver()) v = s.ending.goal === 'draw' && !c.isCheckmate() ? 'done' : 'draw'; }
+      }
+      lens.push(`${s.key}:${n}`);
+      if (v !== 'done') bad.push(`${s.key} ${v} ${n}`);
+    }
+    e.worker.terminate();
+  }));
+  ok('finales: todos se pueden completar', spots.length === 22 && !bad.length, bad.join('; ') || lens.join(' '));
+  const s = id => spots.find(x => x.key === id), e = new Engine();
+  const after1 = async (id, san) => { const c = new Chess(s(id).fen); c.move(san); return verdict(s(id).ending, c, c.isGameOver() ? null : await e.search(c.fen(), F), 1); };
+  const got = [await after1('peon/0', 'Kd5'), await after1('peon-tablas/0', 'Kd8'), await after1('dama/0', 'Qg6'), await after1('cuadrado/0', 'Ke4'), await after1('peon/0', 'Kd6')];
+  ok('finales: detecta cuándo se escapa', got.join() === 'slip,lost,stalemate,lost,ok', got.join());
+  const r = new Chess(s('cuadrado/0').fen); r.move('Kd6');
+  ok('finales: en el cuadrado, el rival corre con el peón', reply(s('cuadrado/0').ending, r, await e.search(r.fen(), F)) === 'a5a6');
+  e.worker.terminate();
 }
 // Importar
 {
